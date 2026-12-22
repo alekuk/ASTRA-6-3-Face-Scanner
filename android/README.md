@@ -26,5 +26,8 @@ Chat and voice share a memory of the last 60 messages, stored in the app's priva
 
 Ask the assistant to open an installed app by name. If the name is not found, the list of installed app names is sent to Gemini so it can pick one. Opening another app stops the live conversation.
 
+## Signing
+CI signs the APK with the key from the repository secret `SIGNING_KEY` (format `password:base64-of-PKCS12`, key alias `astra`). With the same key, new versions install over old ones. Keep a private copy of the value: if it is lost, the app has to be reinstalled. Without the secret a temporary debug key is used.
+
 ## Important limitation
 This is a face-signal demo, **not a lie detector**. Facial movements and smile/eye probabilities cannot reliably establish whether a person is lying. No camera frames are saved; they are uploaded only while the live AI is on.

@@ -10,12 +10,22 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    // Постоянный ключ подписи приходит из CI (секрет SIGNING_KEY); без него — обычный debug-ключ.
+    System.getenv("SIGNING_STORE")?.takeIf { it.isNotEmpty() }?.let { path ->
+        signingConfigs.getByName("debug") {
+            storeFile = file(path)
+            storeType = "PKCS12"
+            storePassword = System.getenv("SIGNING_PASSWORD")
+            keyAlias = "astra"
+            keyPassword = System.getenv("SIGNING_PASSWORD")
+        }
+    }
     defaultConfig {
         applicationId = "com.astra.facescanner"
         minSdk = 23
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.6"
+        versionCode = 8
+        versionName = "1.7"
     }
 }
 dependencies {
