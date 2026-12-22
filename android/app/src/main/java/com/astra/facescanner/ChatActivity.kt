@@ -137,7 +137,7 @@ class ChatActivity : ComponentActivity() {
 
         executor.execute {
             val result = runCatching {
-                GeminiAgent({ body -> post(model, apiKey, body) }).reply(previous, message, faceSignals)
+                GeminiAgent({ name, body -> post(name, apiKey, body) }, model).reply(previous, message, faceSignals)
             }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
