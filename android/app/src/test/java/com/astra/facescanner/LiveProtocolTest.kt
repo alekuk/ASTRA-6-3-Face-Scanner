@@ -32,4 +32,11 @@ class LiveProtocolTest {
         assertTrue(reply.contains("\"functionResponses\""))
         assertTrue(reply.contains("\"id\":\"1\""))
     }
+
+    @Test
+    fun buildsVideoAndTextMessages() {
+        val video = JSONObject(LiveProtocol.video("abc")).getJSONObject("realtimeInput").getJSONObject("video")
+        assertEquals("image/jpeg", video.getString("mimeType"))
+        assertEquals("x", JSONObject(LiveProtocol.text("x")).getJSONObject("realtimeInput").getString("text"))
+    }
 }

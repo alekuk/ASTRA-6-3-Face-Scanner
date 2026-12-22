@@ -56,6 +56,16 @@ object LiveProtocol {
         )
     ).toString()
 
+    /** Один кадр камеры (JPEG). API принимает не чаще одного в секунду. */
+    fun video(base64Jpeg: String): String = JSONObject().put(
+        "realtimeInput", JSONObject().put(
+            "video", JSONObject().put("data", base64Jpeg).put("mimeType", "image/jpeg")
+        )
+    ).toString()
+
+    fun text(text: String): String =
+        JSONObject().put("realtimeInput", JSONObject().put("text", text)).toString()
+
     fun toolResponse(results: List<Pair<ToolCall, JSONObject>>): String {
         val responses = JSONArray()
         results.forEach { (call, result) ->

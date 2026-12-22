@@ -3,6 +3,14 @@ package com.astra.facescanner
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Matrix
+import android.os.SystemClock
+import android.util.Base64
+import android.view.View
+import android.widget.CheckBox
+import java.io.ByteArrayOutputStream
 import android.os.Bundle
 import android.view.Gravity
 import android.widget.TextView
@@ -28,11 +36,11 @@ import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
 import java.util.concurrent.Executors
 
-class MainActivity : ComponentActivity() {
+class MainActivity : ComponentActivity(), LiveSession.Listener {
     private lateinit var preview: PreviewView
     private lateinit var status: TextView
     private lateinit var details: TextView
-    private var faceSignals: String? = null
+    @Volatile private var faceSignals: String? = null
     private var lensFacing = CameraSelector.LENS_FACING_FRONT
     private var cameraProvider: ProcessCameraProvider? = null
     private lateinit var switchButton: Button
@@ -45,6 +53,16 @@ class MainActivity : ComponentActivity() {
                 .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
                 .build()
         )
+    }
+    @Volatile private var live: LiveSession? = null
+    private var lastFrameAt = 0L
+    private var lastSpeaker = ""
+    private lateinit var aiStatus: TextView
+    private lateinit var caption: TextView
+    private lateinit var aiButton: Button
+    private lateinit var commentBox: CheckBox
+    private val microphonePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startLive() else showAiStatus("Нет доступа к микрофону. Разрешите его в настройках телефона.")
     }
     private val executor = Executors.newSingleThreadExecutor()
 
@@ -103,21 +121,35 @@ class MainActivity : ComponentActivity() {
                     .putExtra(ChatActivity.EXTRA_FACE_SIGNALS, faceSignals))
             }
         }
-        val voiceButton = Button(this).apply {
-            text = "Голос"
-            setOnClickListener {
-                startActivity(Intent(this@MainActivity, VoiceActivity::class.java)
-                    .putExtra(ChatActivity.EXTRA_FACE_SIGNALS, faceSignals))
-            }
+        aiButton = Button(this).apply {
+            text = "ИИ: старт"
+            setOnClickListener { if (live == null) startLive() else stopLive("ИИ остановлен") }
+        }
+        aiStatus = TextView(this).apply {
+            gravity = Gravity.CENTER; setTextColor(Color.rgb(72, 220, 255)); visibility = View.GONE
+        }
+        caption = TextView(this).apply {
+            textSize = 16f; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
+            maxLines = 4; visibility = View.GONE
+        }
+        commentBox = CheckBox(this).apply {
+            text = "Комментировать самому"
+            isChecked = true
+            setTextColor(Color.WHITE)
+            visibility = View.GONE
+            setOnCheckedChangeListener { _, checked -> live?.commentary = checked }
         }
         val buttons = LinearLayout(this).apply {
             addView(switchButton, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(voiceButton, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(aiButton, LinearLayout.LayoutParams(0, -2, 1f))
             addView(chatButton, LinearLayout.LayoutParams(0, -2, 1f))
         }
         top.addView(title)
         top.addView(status)
+        bottom.addView(aiStatus)
+        bottom.addView(caption, LinearLayout.LayoutParams(-1, -2))
         bottom.addView(details)
+        bottom.addView(commentBox)
         bottom.addView(buttons, LinearLayout.LayoutParams(-1, -2))
         root.addView(preview, FrameLayout.LayoutParams(-1, -1))
         root.addView(top, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
@@ -174,6 +206,13 @@ class MainActivity : ComponentActivity() {
         analysis.setAnalyzer(executor) { proxy ->
             val media = proxy.image
             if (media == null) { proxy.close(); return@setAnalyzer }
+            // Пока ИИ включён, раз в секунду отправляем ему кадр.
+            val now = SystemClock.elapsedRealtime()
+            val session = live
+            if (session != null && now - lastFrameAt >= 1_000) {
+                lastFrameAt = now
+                runCatching { encodeFrame(proxy) }.onSuccess { frame -> runOnUiThread { session.sendFrame(frame) } }
+            }
             val input = InputImage.fromMediaImage(media, proxy.imageInfo.rotationDegrees)
             detector.process(input)
                 .addOnSuccessListener { faces ->
@@ -211,6 +250,94 @@ class MainActivity : ComponentActivity() {
         } catch (e: Exception) {
             status.text = "Не удалось запустить камеру"
         }
+    }
+
+    /** Кадр в правильной ориентации, не больше 768 px, JPEG в base64. */
+    private fun encodeFrame(proxy: ImageProxy): String {
+        val source = proxy.toBitmap()
+        val scale = minOf(1f, 768f / maxOf(source.width, source.height))
+        val matrix = Matrix().apply {
+            postScale(scale, scale)
+            postRotate(proxy.imageInfo.rotationDegrees.toFloat())
+        }
+        val upright = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+        val jpeg = ByteArrayOutputStream()
+        upright.compress(Bitmap.CompressFormat.JPEG, 70, jpeg)
+        return Base64.encodeToString(jpeg.toByteArray(), Base64.NO_WRAP)
+    }
+
+    private fun startLive() {
+        if (live != null) return
+        val apiKey = getSharedPreferences("astra_ai", MODE_PRIVATE).getString("apiKey", "").orEmpty()
+        if (apiKey.isEmpty()) {
+            showAiStatus("Введите ключ Gemini в настройках чата.")
+            startActivity(Intent(this, ChatActivity::class.java))
+            return
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        showAiStatus("Подключаюсь…")
+        aiButton.text = "ИИ: стоп"
+        details.visibility = View.GONE
+        commentBox.visibility = View.VISIBLE
+        caption.text = ""
+        caption.visibility = View.VISIBLE
+        live = LiveSession(this, apiKey, this).also {
+            it.commentary = commentBox.isChecked
+            it.connect()
+        }
+    }
+
+    private fun stopLive(message: String) {
+        live?.close()
+        onEnded(message)
+    }
+
+    private fun showAiStatus(text: String) {
+        aiStatus.text = text
+        aiStatus.visibility = View.VISIBLE
+    }
+
+    override fun onStatus(text: String) = showAiStatus(text)
+
+    override fun onTranscript(speaker: String, text: String) {
+        if (text.isEmpty()) return
+        if (speaker != lastSpeaker) caption.text = "$speaker: "
+        lastSpeaker = speaker
+        // На экране остаётся только конец фразы, чтобы не закрывать камеру.
+        caption.text = (caption.text.toString() + text).takeLast(160)
+    }
+
+    override fun onTurnComplete() {
+        lastSpeaker = ""
+    }
+
+    override fun onEnded(message: String) {
+        live = null
+        lastSpeaker = ""
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        showAiStatus(message)
+        aiButton.text = "ИИ: старт"
+        commentBox.visibility = View.GONE
+        caption.visibility = View.GONE
+        details.visibility = View.VISIBLE
+    }
+
+    override fun faceSignals(): JSONObject? = faceSignals?.let { JSONObject(it) }
+
+    // Камера и микрофон не работают для ИИ в фоне.
+    override fun onStop() {
+        super.onStop()
+        if (live != null) stopLive("ИИ остановлен")
+    }
+
+    // Поворот не пересоздаёт экран (разговор не обрывается), но камере нужна новая ориентация.
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        bindCamera()
     }
 
     private fun hideSystemBars() {

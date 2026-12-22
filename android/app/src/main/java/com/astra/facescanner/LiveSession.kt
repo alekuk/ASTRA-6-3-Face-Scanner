@@ -1,0 +1,321 @@
+package com.astra.facescanner
+
+import android.annotation.SuppressLint
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.AudioTrack
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Base64
+import androidx.activity.ComponentActivity
+import java.io.IOException
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
+import org.json.JSONObject
+
+/** Одно голосовое подключение к Gemini: сокет, микрофон, динамик и кадры камеры. Вызывать из UI-потока. */
+class LiveSession(
+    private val activity: ComponentActivity,
+    private val apiKey: String,
+    private val listener: Listener
+) {
+    interface Listener {
+        fun onStatus(text: String)
+        fun onTranscript(speaker: String, text: String)
+        fun onTurnComplete()
+        fun onEnded(message: String)
+        fun faceSignals(): JSONObject?
+    }
+
+    companion object {
+        private const val QUIET_BEFORE_COMMENT_MS = 6_000L
+        private const val REPLY_TIMEOUT_MS = 20_000L
+        private const val COMMENT_PROMPT =
+            "(Автоматический сигнал, не слова пользователя.) Коротко, одной-двумя фразами, скажи, что сейчас видишь в камеру. Не повторяй уже сказанное: отмечай новое или изменения."
+        private val LIVE_PROMPT = GeminiAgent.SYSTEM_PROMPT + " " + listOf(
+            "Сейчас это живой голосовой разговор, и ты получаешь кадры с камеры телефона.",
+            "Говори по-русски с отчётливым кавказским акцентом, тепло и по-дружески, как гостеприимный кавказец; без грубых стереотипов и насмешки.",
+            "Описывай то, что реально видно: предметы, обстановку, действия, одежду, текст. Если видно плохо, так и скажи.",
+            "Не узнавай людей по лицу и не называй их имён, не суди о национальности, здоровье, возрасте или характере по внешности."
+        ).joinToString(" ")
+    }
+
+    var commentary = true
+    private val client = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build()
+    private val handler = Handler(Looper.getMainLooper())
+    private var lastActivity = 0L
+    private var promptSentAt = 0L
+    @Volatile private var hasFrame = false
+    @Volatile private var closed = false
+    @Volatile private var ready = false
+    @Volatile private var playing = false
+    @Volatile private var generation = 0
+    @Volatile private var socket: WebSocket? = null
+    private var models = emptyList<String>()
+    private var attempt = 0
+    private var recorder: AudioRecord? = null
+    private var player: AudioTrack? = null
+    private var echoCanceler: AcousticEchoCanceler? = null
+    private val speech = LinkedBlockingQueue<Pair<Int, ByteArray>>()
+    private val audioManager = activity.getSystemService(AudioManager::class.java)
+
+    /** Выполняет действие в UI-потоке, только если сессия ещё актуальна. */
+    private fun ui(action: () -> Unit) = activity.runOnUiThread { if (!closed) action() }
+
+    private fun fail(message: String) = ui { end(message) }
+
+    private fun end(message: String) {
+        close()
+        listener.onEnded(message)
+    }
+
+    fun sendFrame(base64Jpeg: String) {
+        val ws = socket ?: return
+        if (closed || !ready || ws.queueSize() > 500_000) return
+        ws.send(LiveProtocol.video(base64Jpeg))
+        hasFrame = true
+    }
+
+    /** Если стало тихо, просим модель прокомментировать картинку. */
+    private val commentTick = object : Runnable {
+        override fun run() {
+            if (closed) return
+            val now = SystemClock.elapsedRealtime()
+            if (playing) lastActivity = now
+            val waiting = promptSentAt != 0L && now - promptSentAt < REPLY_TIMEOUT_MS
+            if (commentary && ready && hasFrame && !playing && !waiting && now - lastActivity >= QUIET_BEFORE_COMMENT_MS) {
+                socket?.send(LiveProtocol.text(COMMENT_PROMPT))
+                promptSentAt = now
+            }
+            handler.postDelayed(this, 500)
+        }
+    }
+
+    fun connect() {
+        thread {
+            runCatching { listLiveModels() }
+                .onSuccess { found ->
+                    ui {
+                        models = found.take(4)
+                        if (models.isEmpty()) end("Для этого ключа нет моделей с голосовым режимом.")
+                        else open()
+                    }
+                }
+                .onFailure { fail("Не удалось подключиться: ${it.message}") }
+        }
+    }
+
+    private fun listLiveModels(): List<String> {
+        val request = Request.Builder()
+            .url("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000")
+            .header("x-goog-api-key", apiKey)
+            .build()
+        client.newCall(request).execute().use { response ->
+            val json = runCatching { JSONObject(response.body?.string().orEmpty()) }.getOrNull()
+            if (!response.isSuccessful || json == null) {
+                val detail = json?.optJSONObject("error")?.optString("message").orEmpty()
+                throw IOException("ошибка ${response.code}. $detail")
+            }
+            return LiveProtocol.pickLiveModels(json)
+        }
+    }
+
+    private fun open() {
+        val model = models[attempt]
+        val url = "wss://generativelanguage.googleapis.com/ws/" +
+            "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=" +
+            android.net.Uri.encode(apiKey)
+        socket = client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                webSocket.send(LiveProtocol.setup(model, LIVE_PROMPT, GeminiAgent.tools()))
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) = receive(webSocket, text)
+
+            // Сервер присылает JSON и бинарными кадрами.
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) = receive(webSocket, bytes.utf8())
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+                lost(webSocket, reason.ifEmpty { "код $code" })
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
+                lost(webSocket, response?.let { "ошибка ${it.code}" } ?: t.javaClass.simpleName)
+        })
+        handler.postDelayed({
+            if (!closed && !ready && models.getOrNull(attempt) == model) {
+                socket?.cancel()
+            }
+        }, 15_000)
+    }
+
+    private fun lost(webSocket: WebSocket, reason: String) = ui {
+        if (webSocket !== socket) return@ui
+        // Модель не приняла настройки — пробуем следующую.
+        if (!ready && attempt + 1 < models.size) {
+            attempt++
+            open()
+        } else {
+            end("Соединение закрыто: $reason")
+        }
+    }
+
+    private fun receive(webSocket: WebSocket, message: String) {
+        val event = runCatching { LiveProtocol.parse(message) }.getOrNull() ?: return
+        ui {
+            if (webSocket !== socket) return@ui
+            if (event.setupComplete && !ready) {
+                ready = true
+                runCatching { startAudio() }
+                    .onSuccess {
+                        listener.onStatus("ИИ видит и слушает")
+                        // Первый комментарий — через пару секунд после подключения.
+                        lastActivity = SystemClock.elapsedRealtime() - QUIET_BEFORE_COMMENT_MS + 2_000
+                        handler.post(commentTick)
+                    }
+                    .onFailure { end("Не удалось включить звук: ${it.message}") }
+                if (closed) return@ui
+            }
+            if (event.interrupted) interrupt()
+            event.audio.forEach {
+                playing = true
+                speech.put(generation to Base64.decode(it, Base64.DEFAULT))
+            }
+            if (event.heard.isNotEmpty() || event.audio.isNotEmpty()) lastActivity = SystemClock.elapsedRealtime()
+            listener.onTranscript("Вы", event.heard)
+            listener.onTranscript("ASTRA AI", event.said)
+            if (event.toolCalls.isNotEmpty()) {
+                val signals = listener.faceSignals()
+                webSocket.send(LiveProtocol.toolResponse(event.toolCalls.map {
+                    it to GeminiAgent.runTool(it.name, it.args, signals)
+                }))
+            }
+            if (event.turnComplete) {
+                promptSentAt = 0L
+                lastActivity = SystemClock.elapsedRealtime()
+                listener.onTurnComplete()
+            }
+            if (event.goAway) listener.onStatus("Сессия скоро завершится")
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startAudio() {
+        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        useLoudspeaker()
+
+        val format = AudioFormat.ENCODING_PCM_16BIT
+        val inputMin = AudioRecord.getMinBufferSize(LiveProtocol.INPUT_RATE, AudioFormat.CHANNEL_IN_MONO, format)
+        val mic = AudioRecord(
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION, LiveProtocol.INPUT_RATE,
+            AudioFormat.CHANNEL_IN_MONO, format, maxOf(inputMin, 6400)
+        )
+        recorder = mic
+        check(mic.state == AudioRecord.STATE_INITIALIZED) { "микрофон занят" }
+        if (AcousticEchoCanceler.isAvailable()) {
+            echoCanceler = AcousticEchoCanceler.create(mic.audioSessionId)?.apply { enabled = true }
+        }
+
+        val outputMin = AudioTrack.getMinBufferSize(LiveProtocol.OUTPUT_RATE, AudioFormat.CHANNEL_OUT_MONO, format)
+        val track = AudioTrack(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build(),
+            AudioFormat.Builder().setEncoding(format).setSampleRate(LiveProtocol.OUTPUT_RATE)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build(),
+            maxOf(outputMin, 9600), AudioTrack.MODE_STREAM, AudioManager.AUDIO_SESSION_ID_GENERATE
+        )
+        player = track
+        track.play()
+        mic.startRecording()
+
+        val fullDuplex = echoCanceler?.enabled == true
+        thread {
+            val chunk = ByteArray(3200) // 100 мс
+            while (!closed) {
+                val read = runCatching { mic.read(chunk, 0, chunk.size) }.getOrDefault(-1)
+                if (read < 0) break
+                // Без эхоподавления не слушаем себя, пока говорим.
+                if (read == 0 || (!fullDuplex && playing)) continue
+                val ws = socket ?: continue
+                if (ws.queueSize() < 500_000) {
+                    ws.send(LiveProtocol.audio(Base64.encodeToString(chunk, 0, read, Base64.NO_WRAP)))
+                }
+            }
+            runCatching { mic.release() }
+        }
+        thread {
+            while (!closed) {
+                val item = speech.poll(200, TimeUnit.MILLISECONDS)
+                if (item == null) { playing = false; continue }
+                val (turn, data) = item
+                var offset = 0
+                // Небольшими порциями, чтобы перебивание срабатывало быстро.
+                while (!closed && turn == generation && offset < data.size) {
+                    val written = track.write(data, offset, minOf(2400, data.size - offset))
+                    if (written <= 0) break
+                    offset += written
+                }
+            }
+            runCatching { track.release() }
+        }
+    }
+
+    private fun interrupt() {
+        generation++
+        speech.clear()
+        player?.run { pause(); flush(); play() }
+        playing = false
+    }
+
+    @Suppress("DEPRECATION")
+    private fun useLoudspeaker() {
+        val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val headset = outputs.any {
+            it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET || it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+        }
+        if (headset) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            audioManager.availableCommunicationDevices
+                .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                ?.let { audioManager.setCommunicationDevice(it) }
+        } else {
+            audioManager.isSpeakerphoneOn = true
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun close() {
+        if (closed) return
+        closed = true
+        handler.removeCallbacksAndMessages(null)
+        socket?.close(1000, null)
+        // stop() прерывает блокирующие read/write; освобождают объекты их потоки.
+        runCatching { recorder?.stop() }
+        runCatching { player?.pause(); player?.flush() }
+        echoCanceler?.release()
+        if (recorder != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) audioManager.clearCommunicationDevice()
+            else audioManager.isSpeakerphoneOn = false
+            audioManager.mode = AudioManager.MODE_NORMAL
+        }
+    }
+}
