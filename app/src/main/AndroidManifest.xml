@@ -1,12 +1,22 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.CAMERA"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-feature android:name="android.hardware.camera.front" android:required="false"/>
-    <application android:theme="@android:style/Theme.Material.NoActionBar" android:label="ASTRA 6.3 Face Scanner" android:usesCleartextTraffic="false">
-        <activity android:name=".MainActivity" android:exported="true">
+    <application android:theme="@android:style/Theme.Material.NoActionBar" android:label="ASTRA 6.3 Face Scanner" android:usesCleartextTraffic="false" android:allowBackup="false">
+        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask" android:screenOrientation="portrait">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <!-- "Back to the app" link on the sign-in page. It carries no data. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="astrafacescanner"/>
+            </intent-filter>
         </activity>
+        <service android:name=".SignInService" android:exported="false" android:foregroundServiceType="shortService"/>
     </application>
 </manifest>
