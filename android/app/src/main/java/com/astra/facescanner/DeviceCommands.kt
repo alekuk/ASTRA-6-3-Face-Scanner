@@ -17,6 +17,10 @@ object DeviceCommands {
 
     /** canStartScreens — можно ли сейчас открывать другие экраны (Android запрещает это из фона без разрешения). */
     fun run(context: Context, tool: String, args: JSONObject?, canStartScreens: Boolean): JSONObject {
+        if (tool == "screen_action") {
+            return ScreenService.instance?.run(args)
+                ?: failed("Пользователь не включил «ASTRA: управление приложениями» в специальных возможностях телефона.")
+        }
         val action = args?.optString("action").orEmpty()
         val value = args?.optString("value").orEmpty()
         val audio = context.getSystemService(AudioManager::class.java)

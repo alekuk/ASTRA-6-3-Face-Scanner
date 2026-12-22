@@ -35,7 +35,7 @@ class GeminiAgentTest {
         var calls = 0
         val agent = GeminiAgent({ _, _ -> calls++; model("""[{"functionCall":{"name":"get_current_time"}}]""") })
         assertThrows(IOException::class.java) { agent.reply(emptyList(), "время", null) }
-        assertEquals(5, calls)
+        assertEquals(GeminiAgent.MAX_STEPS, calls)
     }
 
     @Test

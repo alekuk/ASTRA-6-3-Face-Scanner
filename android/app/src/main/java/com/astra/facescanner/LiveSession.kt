@@ -47,6 +47,8 @@ class LiveSession(
     companion object {
         private const val QUIET_BEFORE_COMMENT_MS = 6_000L
         private const val REPLY_TIMEOUT_MS = 20_000L
+        // Сколько действий на экране можно сделать после одной фразы пользователя.
+        private const val MAX_SCREEN_STEPS = 30
         private const val COMMENT_PROMPT =
             "(Автоматический сигнал, не слова пользователя.) Коротко, одной-двумя фразами, скажи, что сейчас видишь в камеру. Не повторяй уже сказанное: отмечай новое или изменения."
         private val LIVE_PROMPT = GeminiAgent.SYSTEM_PROMPT + " " + listOf(
@@ -73,6 +75,7 @@ class LiveSession(
     private var reconnects = 0
     private var lastReconnect = 0L
     private var everReady = false
+    private var screenSteps = 0
     private var recorder: AudioRecord? = null
     private var player: AudioTrack? = null
     private var echoCanceler: AcousticEchoCanceler? = null
@@ -225,11 +228,20 @@ class LiveSession(
             if (event.heard.isNotEmpty() || event.audio.isNotEmpty()) lastActivity = SystemClock.elapsedRealtime()
             listener.onTranscript("Вы", event.heard)
             listener.onTranscript("ASTRA AI", event.said)
+            if (event.heard.isNotEmpty()) screenSteps = 0
             if (event.toolCalls.isNotEmpty()) {
-                val signals = listener.faceSignals()
-                webSocket.send(LiveProtocol.toolResponse(event.toolCalls.map {
-                    it to GeminiAgent.runTool(it.name, it.args, signals, device = listener::device)
-                }))
+                val screen = event.toolCalls.any { it.name == "screen_action" }
+                if (screen) screenSteps++
+                // Даём экрану обновиться после предыдущего действия.
+                handler.postDelayed({
+                    if (closed || webSocket !== socket) return@postDelayed
+                    val signals = listener.faceSignals()
+                    webSocket.send(LiveProtocol.toolResponse(event.toolCalls.map {
+                        it to if (it.name == "screen_action" && screenSteps > MAX_SCREEN_STEPS) {
+                            JSONObject().put("done", false).put("reason", "Слишком много действий подряд. Спроси пользователя, продолжать ли.")
+                        } else GeminiAgent.runTool(it.name, it.args, signals, device = listener::device)
+                    }))
+                }, if (screen) 900L else 0L)
             }
             if (event.turnComplete) {
                 promptSentAt = 0L

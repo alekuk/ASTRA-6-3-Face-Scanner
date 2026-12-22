@@ -26,7 +26,9 @@ Chat and voice share a memory of the last 60 messages, stored in the app's priva
 
 Ask the assistant to open an installed app by name. If the name is not found, the list of installed app names is sent to Gemini so it can pick one. The live conversation keeps running in the background with a notification (and a «Остановить» button); the camera is only used while the app is on screen. Opening screens from the background needs the «display over other apps» permission.
 
-Phone commands: YouTube/web/maps search, websites, dialer (the user presses call), timer, alarm, volume, media play/pause/next, home screen. The assistant cannot tap or type inside other apps.
+Phone commands: YouTube/web/maps search, websites, dialer (the user presses call), timer, alarm, volume, media play/pause/next, home screen. 
+
+Inside other apps the assistant can read the screen, tap, type, scroll and go back once «ASTRA: управление приложениями» is enabled in Android accessibility settings. Screen text is sent to Gemini; password fields are skipped. Buttons that look like send/pay/delete/install require a tap on an on-screen confirmation, and system settings and installers are blocked. The check relies on button labels and ids, so an unlabeled button may not be recognised.
 
 ## Signing
 APKs in [`../apk`](../apk) are re-signed after the CI build with one permanent key, so new versions install over old ones. The key is kept privately outside Git (`signing/`, ignored). APKs downloaded from the Actions tab use a temporary debug key and cannot update them. CI can also use the key itself if a `SIGNING_KEY` repository secret (`password:base64-of-PKCS12`, alias `astra`) is ever added.

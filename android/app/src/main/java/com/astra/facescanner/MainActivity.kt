@@ -60,6 +60,7 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
     }
     private var visible = false
     private var overlayAsked = false
+    private var screenAsked = false
     @Volatile private var live: LiveSession? = null
     private var lastFrameAt = 0L
     private var lastSpeaker = ""
@@ -293,6 +294,11 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
             askOverlayPermission()
             return
         }
+        if (ScreenService.instance == null && !screenAsked) {
+            screenAsked = true
+            askScreenControl()
+            return
+        }
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -320,6 +326,18 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
             .setMessage("Чтобы ASTRA открывала приложения, пока свёрнута, включите для неё «Поверх других приложений». Потом вернитесь и нажмите «ИИ: старт».")
             .setPositiveButton("Открыть настройки") { _, _ ->
                 startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            }
+            .setNegativeButton("Без этого") { _, _ -> startLive() }
+            .show()
+    }
+
+    private fun askScreenControl() {
+        AlertDialog.Builder(this)
+            .setTitle("Управление приложениями")
+            .setMessage(getString(R.string.screen_service_description) +
+                "\n\nВключите «${getString(R.string.screen_service_name)}» в специальных возможностях, вернитесь и нажмите «ИИ: старт».")
+            .setPositiveButton("Открыть настройки") { _, _ ->
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
             .setNegativeButton("Без этого") { _, _ -> startLive() }
             .show()
