@@ -34,6 +34,12 @@ data class AccountData(
     val preferApiKey: Boolean = false,
     val consentToSend: Boolean = false,
     val welcomeShown: Boolean = false,
+    /** Start the hands-free narrator with the camera; null until the user has decided. */
+    val narrate: Boolean? = null,
+    val narrationConsent: Boolean = false,
+    /** Read aloud with the phone's voice even when an API key could pay for OpenAI's. */
+    val phoneVoiceOnly: Boolean = false,
+    val phoneVoice: String? = null,
 ) {
     /** A saved API key is used only without a plan, or when the user switched to it. */
     val connection: Connection
@@ -46,12 +52,19 @@ data class AccountData(
             }
         }
 
+    /** The key for OpenAI's voice; ChatGPT plan usage has no speech output. */
+    val speechKey: String? get() = apiKey.takeUnless { phoneVoiceOnly }
+
     fun toJson(): JSONObject = JSONObject()
         .put("hostId", hostId)
         .put("apiKey", apiKey)
         .put("preferApiKey", preferApiKey)
         .put("consentToSend", consentToSend)
         .put("welcomeShown", welcomeShown)
+        .put("narrate", narrate)
+        .put("narrationConsent", narrationConsent)
+        .put("phoneVoiceOnly", phoneVoiceOnly)
+        .put("phoneVoice", phoneVoice)
         .put("chatGpt", chatGpt?.let {
             JSONObject()
                 .put("clientId", it.clientId)
@@ -72,6 +85,10 @@ data class AccountData(
             preferApiKey = json.optBoolean("preferApiKey"),
             consentToSend = json.optBoolean("consentToSend"),
             welcomeShown = json.optBoolean("welcomeShown"),
+            narrate = json.opt("narrate") as? Boolean,
+            narrationConsent = json.optBoolean("narrationConsent"),
+            phoneVoiceOnly = json.optBoolean("phoneVoiceOnly"),
+            phoneVoice = json.stringOrNull("phoneVoice"),
             chatGpt = json.optJSONObject("chatGpt")?.let { session ->
                 val scopes = session.optJSONArray("scopes") ?: JSONArray()
                 ChatGptSession(

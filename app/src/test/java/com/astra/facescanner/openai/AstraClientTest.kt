@@ -4,6 +4,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -21,8 +22,10 @@ class AstraClientTest {
         server.handler = { Response(200, body, "text/event-stream") }
     }
 
-    private fun describe(usingPlan: Boolean = true) =
-        client.describe("secret-token", usingPlan, byteArrayOf(1, 2, 3), partial::add)
+    private fun describe(usingPlan: Boolean = true) = client.describe(
+        "secret-token", usingPlan, byteArrayOf(1, 2, 3),
+        AstraClient.Ask(live = false, spellAccent = false), partial::add,
+    )
 
     private fun failure(usingPlan: Boolean = true): AstraException {
         try {
@@ -92,7 +95,35 @@ class AstraClientTest {
         assertTrue(failure().message!!.contains("Plus"))
 
         server.handler = { Response(503, "<html>down</html>", "text/html") }
-        assertTrue(failure().message!!.contains("503"))
+        val down = failure()
+        assertTrue(down.message!!.contains("503"))
+        assertFalse(down.fatal) // worth another try
+
+        server.handler = { Response(429, """{"error":{"code":"insufficient_quota"}}""") }
+        assertTrue(failure(usingPlan = false).fatal)
+    }
+
+    @Test
+    fun theAccentIsSpelledOutOnlyForAVoiceThatCannotAddIt() {
+        fun instructions(live: Boolean, spellAccent: Boolean) =
+            client.requestBody(byteArrayOf(1), AstraClient.Ask(live, spellAccent)).getString("instructions")
+
+        assertTrue(instructions(live = true, spellAccent = true).contains("слюшай"))
+        assertFalse(instructions(live = true, spellAccent = false).contains("слюшай"))
+        assertTrue(instructions(live = true, spellAccent = false).contains("не больше 25 слов"))
+        assertFalse(instructions(live = false, spellAccent = false).contains("не больше 25 слов"))
+        // Whatever the style, the limits on what may be said about a person stay.
+        assertTrue(instructions(live = true, spellAccent = true).contains("Не пытайся узнать, кто это"))
+    }
+
+    @Test
+    fun aLiveRemarkIsToldWhatWasAlreadySaid() {
+        fun question(earlier: List<String>) =
+            client.requestBody(byteArrayOf(1), AstraClient.Ask(live = true, spellAccent = false, earlier = earlier))
+                .getJSONArray("input").getJSONObject(0).getJSONArray("content").getJSONObject(0).getString("text")
+
+        assertEquals("Что ты сейчас видишь?", question(emptyList()))
+        assertTrue(question(listOf("Вах, улыбка!")).contains("«Вах, улыбка!»"))
     }
 
     @Test
@@ -118,8 +149,14 @@ class AstraClientTest {
             preferApiKey = true,
             consentToSend = true,
             welcomeShown = true,
+            narrate = false,
+            narrationConsent = true,
+            phoneVoiceOnly = true,
+            phoneVoice = "ru-ru-x-test",
         )
         assertEquals(data, AccountData.fromJson(JSONObject(data.toJson().toString())))
         assertEquals(AccountData(), AccountData.fromJson(JSONObject(AccountData().toJson().toString())))
+        assertNull(data.speechKey)
+        assertEquals("sk-x", data.copy(phoneVoiceOnly = false).speechKey)
     }
 }

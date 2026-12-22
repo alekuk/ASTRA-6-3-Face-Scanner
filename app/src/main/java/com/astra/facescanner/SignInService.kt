@@ -75,7 +75,7 @@ class SignInService : Service() {
                     "Нужен Plus, Pro или Business, либо добавьте API-ключ в настройках."
             auth.planOffersModel(AstraClient.MODEL) == false ->
                 "Вход выполнен, но GPT-6.3 Astra нет в списке моделей вашего плана."
-            else -> "Подключено. Нажмите «Спросить Astra»."
+            else -> "Astra подключена."
         }
         Event.Finished(message, session.planUsage)
     } catch (e: AuthException) {

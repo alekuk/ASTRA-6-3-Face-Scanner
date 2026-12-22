@@ -8,18 +8,25 @@ import java.io.BufferedReader
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
-class AstraException(val code: String?, message: String) : Exception(message)
+/** [fatal] means that asking again would fail the same way. */
+class AstraException(val code: String?, message: String, val fatal: Boolean = false) : Exception(message)
 
 /**
- * Sends one camera snapshot to GPT-6.3 Astra through the Responses API. The same request works
+ * Sends one camera frame to GPT-6.3 Astra through the Responses API. The same request works
  * with a ChatGPT plan token and with an API key, so it keeps to what plan usage allows:
  * streaming, no server-side storage, no output limit or sampling settings.
  */
 class AstraClient(private val apiBase: String = "https://api.openai.com/v1") {
 
-    internal fun requestBody(jpeg: ByteArray): JSONObject {
+    /**
+     * [live] asks for a short remark while the camera runs. [spellAccent] writes the Caucasian
+     * accent into the words, for a voice that cannot add it itself.
+     */
+    data class Ask(val live: Boolean, val spellAccent: Boolean, val earlier: List<String> = emptyList())
+
+    internal fun requestBody(jpeg: ByteArray, ask: Ask): JSONObject {
         val content = JSONArray()
-            .put(JSONObject().put("type", "input_text").put("text", QUESTION))
+            .put(JSONObject().put("type", "input_text").put("text", question(ask)))
             .put(
                 JSONObject().put("type", "input_image")
                     .put("image_url", "data:image/jpeg;base64," + Base64.encode(jpeg))
@@ -27,15 +34,29 @@ class AstraClient(private val apiBase: String = "https://api.openai.com/v1") {
             )
         return JSONObject()
             .put("model", MODEL)
-            .put("instructions", INSTRUCTIONS)
+            .put("instructions", instructions(ask))
             .put("input", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
             .put("reasoning", JSONObject().put("effort", "low"))
             .put("store", false)
             .put("stream", true)
     }
 
+    private fun instructions(ask: Ask): String = listOf(
+        PERSONA,
+        RULES,
+        if (ask.live) SHORT else LONG,
+        if (ask.spellAccent) SPELL_THE_ACCENT else SPELL_NORMALLY,
+    ).joinToString(" ")
+
+    private fun question(ask: Ask): String {
+        if (!ask.live) return "Опиши, что видно на этом снимке."
+        if (ask.earlier.isEmpty()) return "Что ты сейчас видишь?"
+        val said = ask.earlier.joinToString(" ") { "«$it»" }
+        return "Что ты сейчас видишь? Ты уже говорил: $said Не повторяйся: заметь новое или что изменилось."
+    }
+
     /** Blocks until the answer is complete; [onText] receives the text received so far. */
-    fun describe(bearer: String, usingPlan: Boolean, jpeg: ByteArray, onText: (String) -> Unit): String {
+    fun describe(bearer: String, usingPlan: Boolean, jpeg: ByteArray, ask: Ask, onText: (String) -> Unit): String {
         val connection = Http.connect(
             "$apiBase/responses", "POST",
             mapOf(
@@ -48,11 +69,11 @@ class AstraClient(private val apiBase: String = "https://api.openai.com/v1") {
         )
         try {
             connection.doOutput = true
-            connection.outputStream.use { it.write(requestBody(jpeg).toString().toByteArray()) }
+            connection.outputStream.use { it.write(requestBody(jpeg, ask).toString().toByteArray()) }
             val status = connection.responseCode
             if (status != 200) {
                 val body = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                throw failure(status, runCatching { JSONObject(body) }.getOrNull(), usingPlan)
+                throw openAiFailure(status, runCatching { JSONObject(body) }.getOrNull(), usingPlan)
             }
             return connection.inputStream.bufferedReader().use { readStream(it, usingPlan, onText) }
         } finally {
@@ -76,51 +97,75 @@ class AstraClient(private val apiBase: String = "https://api.openai.com/v1") {
                     if (answer.isBlank()) throw AstraException("empty_response", "Astra прислала пустой ответ.")
                     return answer.toString()
                 }
-                "response.failed" -> throw failure(200, event.optJSONObject("response"), usingPlan)
+                "response.failed" -> throw openAiFailure(200, event.optJSONObject("response"), usingPlan)
                 "response.incomplete" ->
                     throw AstraException("incomplete", "Ответ оборвался. Попробуйте ещё раз.")
-                "error" -> throw failure(200, event, usingPlan)
+                "error" -> throw openAiFailure(200, event, usingPlan)
             }
         }
         throw AstraException("stream_interrupted", "Связь прервалась до конца ответа.")
     }
 
-    private fun failure(status: Int, body: JSONObject?, usingPlan: Boolean): AstraException {
-        // Errors arrive as {"error": {…}}, {"detail": {…}} or with the fields at the top level.
-        val detail = body?.optJSONObject("error") ?: body?.optJSONObject("detail") ?: body
-        val code = detail?.stringOrNull("code")
-        val message = when {
-            code == "subscription_sharing_user_not_eligible" ->
-                "Ваш план ChatGPT не даёт тратить лимит в приложениях. Для Astra нужен Plus, Pro или Business, либо API-ключ."
-            code == USAGE_LIMIT -> "Достигнут лимит плана ChatGPT или лимит для этого приложения."
-            code == "subscription_sharing_usage_unavailable" || code == "subscription_sharing_user_unavailable" ->
-                "ChatGPT временно не может проверить лимит. Повторите позже."
-            code == "insufficient_quota" ->
-                "На API-счёте нет денег или исчерпана квота. Проверьте оплату на platform.openai.com."
-            code == "model_not_found" -> "GPT-6.3 Astra недоступна для этого подключения."
-            code == "invalid_api_key" || (status == 401 && !usingPlan) -> "OpenAI не принял API-ключ."
-            status == 401 -> "OpenAI не принял вход. Выйдите из ChatGPT и войдите снова."
-            status == 403 -> "OpenAI запретил запрос: проверьте права аккаунта или ключа и регион."
-            status == 429 -> "Слишком много запросов. Подождите немного."
-            status >= 500 -> "Сервис OpenAI временно недоступен."
-            else -> "OpenAI отклонил запрос."
-        }
-        val diagnostics = listOfNotNull(code, status.takeIf { it != 200 }?.toString()).joinToString(", ")
-        return AstraException(code, if (diagnostics.isEmpty()) message else "$message ($diagnostics)")
-    }
-
     companion object {
         const val MODEL = "gpt-6.3-astra"
         const val USAGE_LIMIT = "subscription_sharing_usage_limit_exceeded"
-        const val QUESTION = "Опиши, что видно на этом снимке."
 
-        // Keeps the answer to what is visible, in line with OpenAI's rules on photos of people.
-        const val INSTRUCTIONS =
-            "Ты помощник в приложении, которое показывает пользователю его снимок с фронтальной камеры. " +
-                "Ответь по-русски в 3–5 коротких предложениях обычным текстом без разметки: выражение лица " +
-                "(например, есть ли улыбка), открыты ли глаза, поворот головы, освещение и качество кадра. " +
-                "Описывай только то, что видно. Не пытайся узнать, кто это, и не называй имён. Не делай " +
-                "выводов о честности или лжи, здоровье, возрасте, поле, происхождении, расе, религии, " +
-                "характере и других личных качествах. Если лица в кадре нет, так и скажи."
+        private const val PERSONA =
+            "Ты — весёлый и добрый тамада с Кавказа: смотришь через фронтальную камеру телефона и вслух " +
+                "говоришь по-русски, что видишь. Говори с кавказским колоритом: тепло, гостеприимно, с юмором, " +
+                "можно «вах», «слушай», «душа моя», «генацвале». Шути по-доброму и никогда не насмехайся ни над " +
+                "человеком, ни над народами."
+
+        // Keeps the remarks to what is visible, in line with OpenAI's rules on photos of people.
+        private const val RULES =
+            "Говори только о том, что видно: что делает человек, выражение лица, жесты, предметы в руках, " +
+                "обстановка, свет. Не пытайся узнать, кто это, и не называй имён. Не делай выводов о честности " +
+                "или лжи, здоровье, возрасте, поле, происхождении, расе, религии, характере и других личных " +
+                "качествах. Не используй слова, из которых следует пол собеседника. Если в кадре никого нет, " +
+                "так и скажи. Только обычный текст: без разметки, смайлов и ремарок в скобках."
+
+        private const val SHORT = "Скажи одну-две короткие фразы, не больше 25 слов."
+        private const val LONG = "Расскажи в 3–5 коротких предложениях."
+
+        private const val SPELL_THE_ACCENT =
+            "Твой текст прочитает обычный синтезатор речи, поэтому передай кавказский акцент самим написанием " +
+                "слов, например «слюшай», «харашо», «нэмножко», «панимаешь», «сматри», «красывый», «дэло», " +
+                "и вопросом «да?» в конце фразы. Слова должны оставаться понятными."
+        private const val SPELL_NORMALLY = "Пиши обычной грамотной орфографией: акцент добавит голос."
     }
+}
+
+/** Turns an OpenAI error into a message for the user. Server messages are never shown. */
+internal fun openAiFailure(
+    status: Int,
+    body: JSONObject?,
+    usingPlan: Boolean,
+    model: String = "GPT-6.3 Astra",
+): AstraException {
+    // Errors arrive as {"error": {…}}, {"detail": {…}} or with the fields at the top level.
+    val detail = body?.optJSONObject("error") ?: body?.optJSONObject("detail") ?: body
+    val code = detail?.stringOrNull("code")
+    var fatal = status == 400 || status == 401 || status == 403 || status == 404
+    fun permanent(message: String): String {
+        fatal = true
+        return message
+    }
+    val message = when {
+        code == "subscription_sharing_user_not_eligible" ->
+            permanent("Ваш план ChatGPT не даёт тратить лимит в приложениях. Для Astra нужен Plus, Pro или Business, либо API-ключ.")
+        code == AstraClient.USAGE_LIMIT -> permanent("Достигнут лимит плана ChatGPT или лимит для этого приложения.")
+        code == "subscription_sharing_usage_unavailable" || code == "subscription_sharing_user_unavailable" ->
+            "ChatGPT временно не может проверить лимит. Повторите позже."
+        code == "insufficient_quota" ->
+            permanent("На API-счёте нет денег или исчерпана квота. Проверьте оплату на platform.openai.com.")
+        code == "model_not_found" -> permanent("$model недоступна для этого подключения.")
+        code == "invalid_api_key" || (status == 401 && !usingPlan) -> permanent("OpenAI не принял API-ключ.")
+        status == 401 -> "OpenAI не принял вход. Выйдите из ChatGPT и войдите снова."
+        status == 403 -> "OpenAI запретил запрос: проверьте права аккаунта или ключа и регион."
+        status == 429 -> "Слишком много запросов. Подождите немного."
+        status >= 500 -> "Сервис OpenAI временно недоступен."
+        else -> "OpenAI отклонил запрос."
+    }
+    val diagnostics = listOfNotNull(code, status.takeIf { it != 200 }?.toString()).joinToString(", ")
+    return AstraException(code, if (diagnostics.isEmpty()) message else "$message ($diagnostics)", fatal)
 }
