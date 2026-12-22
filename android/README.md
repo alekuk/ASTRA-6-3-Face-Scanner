@@ -31,7 +31,7 @@ Phone commands: YouTube/web/maps search, websites, dialer (the user presses call
 Inside other apps the assistant can read the screen, tap, type, scroll and go back once «ASTRA: управление приложениями» is enabled in Android accessibility settings. Screen text is sent to Gemini; password fields are skipped. Buttons that look like send/pay/delete/install require a tap on an on-screen confirmation, and system settings and installers are blocked. The check relies on button labels and ids, so an unlabeled button may not be recognised.
 
 ## Signing
-APKs in [`../apk`](../apk) are re-signed after the CI build with one permanent key, so new versions install over old ones. The key is kept privately outside Git (`signing/`, ignored). APKs downloaded from the Actions tab use a temporary debug key and cannot update them. CI can also use the key itself if a `SIGNING_KEY` repository secret (`password:base64-of-PKCS12`, alias `astra`) is ever added.
+APKs in [`../apk`](../apk) are re-signed after the CI build with one permanent key, so new versions install over old ones. The key is kept in the untracked `signing/` folder of the workspace; never commit it. APKs downloaded from the Actions tab use a temporary debug key and cannot update them. CI can also use the key itself if a `SIGNING_KEY` repository secret (`password:base64-of-PKCS12`, alias `astra`) is ever added.
 
 ## Important limitation
 This is a face-signal demo, **not a lie detector**. Facial movements and smile/eye probabilities cannot reliably establish whether a person is lying. No camera frames are saved; they are uploaded only while the live AI is on.
