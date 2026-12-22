@@ -40,6 +40,8 @@ class LiveSession(
         fun onTurnComplete()
         fun onEnded(message: String)
         fun faceSignals(): JSONObject?
+        fun memory(): String
+        fun openApp(name: String): JSONObject
     }
 
     companion object {
@@ -142,7 +144,7 @@ class LiveSession(
             android.net.Uri.encode(apiKey)
         socket = client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                webSocket.send(LiveProtocol.setup(model, LIVE_PROMPT, GeminiAgent.tools()))
+                webSocket.send(LiveProtocol.setup(model, LIVE_PROMPT + "\n\n" + listener.memory(), GeminiAgent.tools()))
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) = receive(webSocket, text)
@@ -203,7 +205,7 @@ class LiveSession(
             if (event.toolCalls.isNotEmpty()) {
                 val signals = listener.faceSignals()
                 webSocket.send(LiveProtocol.toolResponse(event.toolCalls.map {
-                    it to GeminiAgent.runTool(it.name, it.args, signals)
+                    it to GeminiAgent.runTool(it.name, it.args, signals, openApp = listener::openApp)
                 }))
             }
             if (event.turnComplete) {

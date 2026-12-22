@@ -16,6 +16,7 @@ import androidx.activity.ComponentActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
@@ -31,7 +32,7 @@ class ChatActivity : ComponentActivity() {
     private lateinit var input: EditText
     private lateinit var send: Button
     private lateinit var shareSignals: CheckBox
-    private val history = mutableListOf<Pair<String, String>>()
+    private val dialogMemory by lazy { Memory(File(filesDir, "memory.json")) }
     private val executor = Executors.newSingleThreadExecutor()
     private val prefs by lazy { getSharedPreferences("astra_ai", MODE_PRIVATE) }
 
@@ -58,7 +59,24 @@ class ChatActivity : ComponentActivity() {
             setTextColor(Color.WHITE)
             setTextIsSelectable(true)
         }
+        dialogMemory.messages().forEach { (role, text) ->
+            log.append("\n\n" + (if (role == "user") "Вы: " else "ASTRA AI: ") + text)
+        }
         scroll = ScrollView(this).apply { addView(log) }
+        scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
+        val forget = Button(this).apply {
+            text = "Очистить память"
+            setOnClickListener {
+                AlertDialog.Builder(this@ChatActivity)
+                    .setMessage("Удалить все прошлые разговоры?")
+                    .setPositiveButton("Удалить") { _, _ ->
+                        dialogMemory.clear()
+                        log.text = "ASTRA AI: Память очищена."
+                    }
+                    .setNegativeButton("Отмена", null)
+                    .show()
+            }
+        }
         input = EditText(this).apply {
             hint = "Сообщение"
             setTextColor(Color.WHITE)
@@ -71,6 +89,7 @@ class ChatActivity : ComponentActivity() {
             setOnClickListener { sendMessage(signals) }
         }
         root.addView(settings)
+        root.addView(forget)
         root.addView(shareSignals)
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         root.addView(input, LinearLayout.LayoutParams(-1, -2))
@@ -129,7 +148,7 @@ class ChatActivity : ComponentActivity() {
         }
         val model = prefs.getString("model", "").orEmpty().ifEmpty { GeminiAgent.DEFAULT_MODEL }
         val faceSignals = if (shareSignals.isChecked && signals != null) JSONObject(signals) else null
-        val previous = history.toList()
+        val previous = dialogMemory.messages()
 
         send.isEnabled = false
         input.text.clear()
@@ -137,14 +156,16 @@ class ChatActivity : ComponentActivity() {
 
         executor.execute {
             val result = runCatching {
-                GeminiAgent({ name, body -> post(name, apiKey, body) }, model).reply(previous, message, faceSignals)
+                GeminiAgent(
+                    { name, body -> post(name, apiKey, body) }, model,
+                    openApp = { app -> AppLauncher.open(applicationContext, app) }
+                ).reply(previous, message, faceSignals)
             }
+            result.onSuccess { dialogMemory.add(message, it) }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 send.isEnabled = true
                 result.onSuccess { answer ->
-                    history.add("user" to message)
-                    history.add("model" to answer)
                     append("ASTRA AI: $answer")
                 }.onFailure {
                     input.setText(message)

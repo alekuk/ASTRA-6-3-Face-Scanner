@@ -11,6 +11,7 @@ import android.util.Base64
 import android.view.View
 import android.widget.CheckBox
 import java.io.ByteArrayOutputStream
+import java.io.File
 import android.os.Bundle
 import android.view.Gravity
 import android.widget.TextView
@@ -57,6 +58,9 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
     @Volatile private var live: LiveSession? = null
     private var lastFrameAt = 0L
     private var lastSpeaker = ""
+    private val heard = StringBuilder()
+    private val said = StringBuilder()
+    private val dialogMemory by lazy { Memory(File(filesDir, "memory.json")) }
     private lateinit var aiStatus: TextView
     private lateinit var caption: TextView
     private lateinit var aiButton: Button
@@ -305,17 +309,31 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
 
     override fun onTranscript(speaker: String, text: String) {
         if (text.isEmpty()) return
+        (if (speaker == "Вы") heard else said).append(text)
         if (speaker != lastSpeaker) caption.text = "$speaker: "
         lastSpeaker = speaker
         // На экране остаётся только конец фразы, чтобы не закрывать камеру.
         caption.text = (caption.text.toString() + text).takeLast(160)
     }
 
+    // Комментарии камеры без слов пользователя в память не попадают.
+    private fun remember() {
+        dialogMemory.add(heard.toString(), said.toString())
+        heard.clear()
+        said.clear()
+    }
+
+    override fun memory(): String = dialogMemory.asPrompt()
+
+    override fun openApp(name: String): JSONObject = AppLauncher.open(this, name)
+
     override fun onTurnComplete() {
+        remember()
         lastSpeaker = ""
     }
 
     override fun onEnded(message: String) {
+        remember()
         live = null
         lastSpeaker = ""
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
