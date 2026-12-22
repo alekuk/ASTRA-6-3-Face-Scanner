@@ -37,6 +37,13 @@ jobs:
           errors=$(grep -E -A6 '^e: |FAILED|What went wrong' gradle.log | head -60 | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')
           echo "::error title=Gradle errors::$errors"
 
+      # Gradle also succeeds when it finds no tests, so count them.
+      - name: Count the tests
+        run: |
+          total=$(cat app/build/test-results/testDebugUnitTest/*.xml | grep -o '<testsuite name="[^"]*" tests="[0-9]*"' | awk -F'"' '{ sum += $4 } END { print sum + 0 }')
+          echo "::notice title=Unit tests::$total tests passed"
+          test "$total" -gt 0
+
       - name: Name the APK
         run: cp app/build/outputs/apk/debug/app-debug.apk astra-face-scanner-debug.apk
 
