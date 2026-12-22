@@ -14,9 +14,9 @@ Starter project: live full-screen camera preview and on-device face detection us
 - Dark sci-fi styled basic UI.
 
 ## ASTRA AI (Gemini agent)
-The button «Чат с ASTRA AI» opens a chat backed by the server in [`../server`](../server). Start the server, then enter its HTTPS address and `ASTRA_APP_TOKEN` in the chat's «Настройки». The Gemini API key stays on the server.
+The button «Чат с ASTRA AI» opens a chat that calls the Gemini API directly from the phone. Get a key at https://aistudio.google.com/apikey and paste it into the chat's «Настройки». No server is needed. The key is kept in the app's private storage and is not part of the APK or the repository.
 
-Chat messages are sent to your server and to Google Gemini. Scan values (smile / eye-open percentages, no images) are sent only when the checkbox in the chat is turned on; it is off by default.
+Chat messages are sent to Google Gemini. Scan values (smile / eye-open percentages, no images) are sent only when the checkbox in the chat is turned on; it is off by default.
 
 ## Important limitation
 This is a face-signal demo, **not a lie detector**. Facial movements and smile/eye probabilities cannot reliably establish whether a person is lying. No camera frames are saved or uploaded by this app.

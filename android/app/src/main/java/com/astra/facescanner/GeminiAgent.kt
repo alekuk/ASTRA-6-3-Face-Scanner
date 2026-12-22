@@ -1,0 +1,124 @@
+package com.astra.facescanner
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
+class HttpReply(val code: Int, val body: String)
+
+/**
+ * Агент Gemini: модель сама решает, какие инструменты вызвать, приложение выполняет их
+ * и возвращает результат, пока модель не даст текстовый ответ.
+ */
+class GeminiAgent(
+    private val post: (String) -> HttpReply,
+    private val now: () -> Date = { Date() }
+) {
+    companion object {
+        const val DEFAULT_MODEL = "gemini-3.8-flash"
+        private const val MAX_STEPS = 5
+        private val SYSTEM_PROMPT = listOf(
+            "Ты ASTRA AI 6.3 — доброжелательный, точный русскоязычный ИИ-агент. Отвечай ясно, кратко и безопасно.",
+            "Если вопрос касается текущей даты или времени — вызови get_current_time.",
+            "Если пользователь спрашивает о своём лице или результатах сканирования — вызови get_face_signals.",
+            "Показатели лица — это грубые вероятности улыбки и открытости глаз, а не эмоции или диагноз.",
+            "Не утверждай, что можешь выявлять ложь, мысли или скрытые чувства по лицу."
+        ).joinToString(" ")
+
+        private fun tools(): JSONArray {
+            val face = JSONObject()
+                .put("name", "get_face_signals")
+                .put("description", "Показатели последнего скана лица: количество лиц, вероятность улыбки и открытости глаз (0–100). Доступны, только если пользователь разрешил их передачу.")
+            val timeZone = JSONObject()
+                .put("type", "STRING")
+                .put("description", "IANA-пояс, например Europe/Moscow. По умолчанию пояс телефона.")
+            val time = JSONObject()
+                .put("name", "get_current_time")
+                .put("description", "Текущие дата и время.")
+                .put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject().put("timeZone", timeZone)))
+            return JSONArray().put(JSONObject().put("functionDeclarations", JSONArray().put(face).put(time)))
+        }
+
+        private fun textTurn(role: String, text: String) =
+            JSONObject().put("role", role).put("parts", JSONArray().put(JSONObject().put("text", text)))
+    }
+
+    /** history — пары (роль "user"/"model", текст). */
+    fun reply(history: List<Pair<String, String>>, message: String, faceSignals: JSONObject?): String {
+        val contents = JSONArray()
+        history.takeLast(12).forEach { (role, text) -> contents.put(textTurn(role, text)) }
+        contents.put(textTurn("user", message))
+
+        repeat(MAX_STEPS) {
+            val request = JSONObject()
+                .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", SYSTEM_PROMPT))))
+                .put("contents", contents)
+                .put("tools", tools())
+                // Лимит включает «размышления» модели, поэтому он с запасом.
+                .put("generationConfig", JSONObject().put("maxOutputTokens", 4096))
+            val response = post(request.toString())
+            val json = runCatching { JSONObject(response.body) }.getOrNull()
+            if (response.code != 200 || json == null) throw IOException(describeError(response.code, json))
+
+            val content = json.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")
+            val parts = content?.optJSONArray("parts") ?: JSONArray()
+            val results = JSONArray()
+            val answer = StringBuilder()
+            for (i in 0 until parts.length()) {
+                val part = parts.getJSONObject(i)
+                val call = part.optJSONObject("functionCall")
+                if (call != null) {
+                    val functionResponse = JSONObject()
+                        .put("name", call.getString("name"))
+                        .put("response", runTool(call.getString("name"), call.optJSONObject("args"), faceSignals))
+                    if (call.has("id")) functionResponse.put("id", call.getString("id"))
+                    results.put(JSONObject().put("functionResponse", functionResponse))
+                } else if (!part.optBoolean("thought")) {
+                    answer.append(part.optString("text"))
+                }
+            }
+            if (results.length() == 0) {
+                return answer.toString().trim().ifEmpty { throw IOException("Gemini вернул пустой ответ.") }
+            }
+            // Ход модели возвращаем без изменений: в нём thoughtSignature, без которой API отклонит запрос.
+            contents.put(content)
+            contents.put(JSONObject().put("role", "user").put("parts", results))
+        }
+        throw IOException("Агент превысил лимит шагов.")
+    }
+
+    private fun runTool(name: String, args: JSONObject?, faceSignals: JSONObject?): JSONObject = when (name) {
+        "get_face_signals" ->
+            if (faceSignals == null) JSONObject().put("available", false).put("reason", "Пользователь не передал показатели сканера.")
+            else JSONObject(faceSignals.toString()).put("available", true)
+        "get_current_time" -> {
+            val requested = args?.optString("timeZone").orEmpty()
+            val zone = when {
+                requested.isEmpty() -> TimeZone.getDefault()
+                requested in TimeZone.getAvailableIDs() -> TimeZone.getTimeZone(requested)
+                else -> null
+            }
+            if (zone == null) JSONObject().put("error", "Неизвестный часовой пояс.")
+            else {
+                val format = SimpleDateFormat("EEEE, d MMMM yyyy, HH:mm:ss", Locale("ru")).apply { timeZone = zone }
+                JSONObject().put("timeZone", zone.id).put("now", format.format(now()))
+            }
+        }
+        else -> JSONObject().put("error", "Неизвестный инструмент: $name")
+    }
+
+    private fun describeError(code: Int, json: JSONObject?): String {
+        val detail = json?.optJSONObject("error")?.optString("message").orEmpty()
+        val hint = when {
+            detail.contains("API key", ignoreCase = true) || code == 401 || code == 403 -> "Проверьте ключ Gemini в «Настройках»."
+            code == 404 -> "Модель не найдена. Измените название модели в «Настройках»."
+            code == 429 -> "Исчерпан лимит запросов. Попробуйте позже."
+            else -> "Ошибка Gemini ($code)."
+        }
+        return if (detail.isEmpty()) hint else "$hint\n$detail"
+    }
+}

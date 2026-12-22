@@ -23,9 +23,34 @@ jobs:
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: "8.9" }
-      - run: gradle :app:assembleDebug
+      - name: Test and build
         working-directory: android
+        shell: bash
+        run: |
+          gradle :app:testDebugUnitTest :app:assembleDebug 2>&1 | tee gradle.log || {
+            echo "::error::$(grep -E '^e: |FAILED|What went wrong' -A3 gradle.log | head -30 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+            exit 1
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: astra-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+  export-apk:
+    needs: android
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: astra-debug-apk }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "::notice title=apk-info::$(sha256sum app-debug.apk | cut -d' ' -f1)"
+          split -b 8M -d app-debug.apk part-
+          shas=""
+          for p in part-*; do
+            base64 -w0 "$p" | jq -Rs '{content: ., encoding: "base64"}' > blob.json
+            shas="$shas $(gh api "repos/$GITHUB_REPOSITORY/git/blobs" --input blob.json --jq .sha)"
+          done
+          echo "::notice title=apk-blobs::$shas"
