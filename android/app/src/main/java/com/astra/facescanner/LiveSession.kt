@@ -41,7 +41,7 @@ class LiveSession(
         fun onEnded(message: String)
         fun faceSignals(): JSONObject?
         fun memory(): String
-        fun openApp(name: String): JSONObject
+        fun device(tool: String, args: JSONObject?): JSONObject
     }
 
     companion object {
@@ -70,6 +70,9 @@ class LiveSession(
     @Volatile private var socket: WebSocket? = null
     private var models = emptyList<String>()
     private var attempt = 0
+    private var reconnects = 0
+    private var lastReconnect = 0L
+    private var everReady = false
     private var recorder: AudioRecord? = null
     private var player: AudioTrack? = null
     private var echoCanceler: AcousticEchoCanceler? = null
@@ -91,6 +94,11 @@ class LiveSession(
         if (closed || !ready || ws.queueSize() > 500_000) return
         ws.send(LiveProtocol.video(base64Jpeg))
         hasFrame = true
+    }
+
+    /** Камера недоступна, пока приложение свёрнуто: не комментируем старый кадр. */
+    fun cameraPaused() {
+        hasFrame = false
     }
 
     /** Если стало тихо, просим модель прокомментировать картинку. */
@@ -142,7 +150,7 @@ class LiveSession(
         val url = "wss://generativelanguage.googleapis.com/ws/" +
             "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=" +
             android.net.Uri.encode(apiKey)
-        socket = client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
+        val opened = client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 webSocket.send(LiveProtocol.setup(model, LIVE_PROMPT + "\n\n" + listener.memory(), GeminiAgent.tools()))
             }
@@ -160,17 +168,27 @@ class LiveSession(
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
                 lost(webSocket, response?.let { "ошибка ${it.code}" } ?: t.javaClass.simpleName)
         })
+        socket = opened
         handler.postDelayed({
-            if (!closed && !ready && models.getOrNull(attempt) == model) {
-                socket?.cancel()
-            }
+            if (!closed && !ready && socket === opened) opened.cancel()
         }, 15_000)
     }
 
     private fun lost(webSocket: WebSocket, reason: String) = ui {
         if (webSocket !== socket) return@ui
-        // Модель не приняла настройки — пробуем следующую.
-        if (!ready && attempt + 1 < models.size) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastReconnect > 60_000) reconnects = 0
+        if (everReady && reconnects < 3) {
+            // Google ограничивает длину сессии, и сеть может пропадать: подключаемся заново.
+            reconnects++
+            lastReconnect = now
+            ready = false
+            promptSentAt = 0L
+            socket = null
+            listener.onStatus("Переподключаюсь…")
+            handler.postDelayed({ if (!closed) open() }, reconnects * 1_000L)
+        } else if (!everReady && attempt + 1 < models.size) {
+            // Модель не приняла настройки — пробуем следующую.
             attempt++
             open()
         } else {
@@ -184,14 +202,19 @@ class LiveSession(
             if (webSocket !== socket) return@ui
             if (event.setupComplete && !ready) {
                 ready = true
-                runCatching { startAudio() }
-                    .onSuccess {
-                        listener.onStatus("ИИ видит и слушает")
-                        // Первый комментарий — через пару секунд после подключения.
-                        lastActivity = SystemClock.elapsedRealtime() - QUIET_BEFORE_COMMENT_MS + 2_000
-                        handler.post(commentTick)
-                    }
-                    .onFailure { end("Не удалось включить звук: ${it.message}") }
+                if (everReady) {
+                    listener.onStatus("ИИ видит и слушает")
+                } else {
+                    everReady = true
+                    runCatching { startAudio() }
+                        .onSuccess {
+                            listener.onStatus("ИИ видит и слушает")
+                            // Первый комментарий — через пару секунд после подключения.
+                            lastActivity = SystemClock.elapsedRealtime() - QUIET_BEFORE_COMMENT_MS + 2_000
+                            handler.post(commentTick)
+                        }
+                        .onFailure { end("Не удалось включить звук: ${it.message}") }
+                }
                 if (closed) return@ui
             }
             if (event.interrupted) interrupt()
@@ -205,7 +228,7 @@ class LiveSession(
             if (event.toolCalls.isNotEmpty()) {
                 val signals = listener.faceSignals()
                 webSocket.send(LiveProtocol.toolResponse(event.toolCalls.map {
-                    it to GeminiAgent.runTool(it.name, it.args, signals, openApp = listener::openApp)
+                    it to GeminiAgent.runTool(it.name, it.args, signals, device = listener::device)
                 }))
             }
             if (event.turnComplete) {
@@ -256,7 +279,8 @@ class LiveSession(
                 if (read < 0) break
                 // Без эхоподавления не слушаем себя, пока говорим.
                 if (read == 0 || (!fullDuplex && playing)) continue
-                val ws = socket ?: continue
+                // До подтверждения настроек звук слать нельзя.
+                val ws = socket?.takeIf { ready } ?: continue
                 if (ws.queueSize() < 500_000) {
                     ws.send(LiveProtocol.audio(Base64.encodeToString(chunk, 0, read, Base64.NO_WRAP)))
                 }

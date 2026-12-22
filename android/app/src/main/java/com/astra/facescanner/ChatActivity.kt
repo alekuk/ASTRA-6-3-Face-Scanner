@@ -4,6 +4,7 @@ import android.app.AlertDialog
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.text.InputFilter
 import android.text.InputType
 import android.widget.Button
@@ -33,6 +34,7 @@ class ChatActivity : ComponentActivity() {
     private lateinit var send: Button
     private lateinit var shareSignals: CheckBox
     private val dialogMemory by lazy { Memory(File(filesDir, "memory.json")) }
+    @Volatile private var visible = false
     private val executor = Executors.newSingleThreadExecutor()
     private val prefs by lazy { getSharedPreferences("astra_ai", MODE_PRIVATE) }
 
@@ -158,7 +160,9 @@ class ChatActivity : ComponentActivity() {
             val result = runCatching {
                 GeminiAgent(
                     { name, body -> post(name, apiKey, body) }, model,
-                    openApp = { app -> AppLauncher.open(applicationContext, app) }
+                    device = { tool, args ->
+                        DeviceCommands.run(applicationContext, tool, args, visible || Settings.canDrawOverlays(applicationContext))
+                    }
                 ).reply(previous, message, faceSignals)
             }
             result.onSuccess { dialogMemory.add(message, it) }
@@ -199,6 +203,16 @@ class ChatActivity : ComponentActivity() {
     private fun append(line: String) {
         log.append("\n\n$line")
         scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        visible = true
+    }
+
+    override fun onStop() {
+        super.onStop()
+        visible = false
     }
 
     override fun onDestroy() {

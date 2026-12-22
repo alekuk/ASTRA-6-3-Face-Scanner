@@ -7,6 +7,9 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.os.SystemClock
+import android.app.AlertDialog
+import android.net.Uri
+import android.provider.Settings
 import android.util.Base64
 import android.view.View
 import android.widget.CheckBox
@@ -55,6 +58,8 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
                 .build()
         )
     }
+    private var visible = false
+    private var overlayAsked = false
     @Volatile private var live: LiveSession? = null
     private var lastFrameAt = 0L
     private var lastSpeaker = ""
@@ -282,7 +287,21 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
             microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
             return
         }
+        // Без этого разрешения Android не даст открывать приложения, пока ASTRA свёрнута.
+        if (!Settings.canDrawOverlays(this) && !overlayAsked) {
+            overlayAsked = true
+            askOverlayPermission()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            // Уведомление с кнопкой «Остановить»; разговор работает и без него.
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
+        }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        LiveService.onStopRequested = { if (live != null) stopLive("ИИ остановлен") }
+        ContextCompat.startForegroundService(this, Intent(this, LiveService::class.java))
         showAiStatus("Подключаюсь…")
         aiButton.text = "ИИ: стоп"
         details.visibility = View.GONE
@@ -293,6 +312,17 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
             it.commentary = commentBox.isChecked
             it.connect()
         }
+    }
+
+    private fun askOverlayPermission() {
+        AlertDialog.Builder(this)
+            .setTitle("Команды из фона")
+            .setMessage("Чтобы ASTRA открывала приложения, пока свёрнута, включите для неё «Поверх других приложений». Потом вернитесь и нажмите «ИИ: старт».")
+            .setPositiveButton("Открыть настройки") { _, _ ->
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            }
+            .setNegativeButton("Без этого") { _, _ -> startLive() }
+            .show()
     }
 
     private fun stopLive(message: String) {
@@ -325,7 +355,8 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
 
     override fun memory(): String = dialogMemory.asPrompt()
 
-    override fun openApp(name: String): JSONObject = AppLauncher.open(this, name)
+    override fun device(tool: String, args: JSONObject?): JSONObject =
+        DeviceCommands.run(this, tool, args, visible || Settings.canDrawOverlays(this))
 
     override fun onTurnComplete() {
         remember()
@@ -335,6 +366,8 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
     override fun onEnded(message: String) {
         remember()
         live = null
+        LiveService.onStopRequested = null
+        stopService(Intent(this, LiveService::class.java))
         lastSpeaker = ""
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         showAiStatus(message)
@@ -346,10 +379,16 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
 
     override fun faceSignals(): JSONObject? = faceSignals?.let { JSONObject(it) }
 
-    // Камера и микрофон не работают для ИИ в фоне.
+    override fun onStart() {
+        super.onStart()
+        visible = true
+    }
+
+    // Разговор продолжается в фоне (LiveService), а камера отключается вместе с экраном.
     override fun onStop() {
         super.onStop()
-        if (live != null) stopLive("ИИ остановлен")
+        visible = false
+        live?.cameraPaused()
     }
 
     // Поворот не пересоздаёт экран (разговор не обрывается), но камере нужна новая ориентация.
@@ -377,6 +416,7 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (live != null) stopLive("ИИ остановлен")
         executor.shutdown()
         detector.close()
     }

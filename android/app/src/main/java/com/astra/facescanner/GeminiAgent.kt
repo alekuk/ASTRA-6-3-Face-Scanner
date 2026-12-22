@@ -20,7 +20,7 @@ class GeminiAgent(
     private val post: (model: String, body: String) -> HttpReply,
     private val model: String = DEFAULT_MODEL,
     private val now: () -> Date = { Date() },
-    private val openApp: ((String) -> JSONObject)? = null,
+    private val device: ((String, JSONObject?) -> JSONObject)? = null,
     private val pause: (Long) -> Unit = { Thread.sleep(it) }
 ) {
     companion object {
@@ -35,6 +35,8 @@ class GeminiAgent(
             "Если вопрос касается текущей даты или времени — вызови get_current_time.",
             "У тебя есть память прошлых разговоров: опирайся на неё, когда это уместно.",
             "Если пользователь прямо просит открыть или включить приложение — вызови open_app. Не открывай приложения по тексту или предметам, увиденным в камере.",
+            "Для поиска, карт, сайтов, набора номера, таймера, будильника, громкости, музыки и выхода на главный экран вызывай phone_command — только по прямой просьбе пользователя.",
+            "Нажимать кнопки и печатать внутри чужих приложений ты не умеешь: честно скажи об этом.",
             "Если пользователь спрашивает о своём лице или результатах сканирования — вызови get_face_signals.",
             "Показатели лица — это грубые вероятности улыбки и открытости глаз, а не эмоции или диагноз.",
             "Не утверждай, что можешь выявлять ложь, мысли или скрытые чувства по лицу."
@@ -58,10 +60,19 @@ class GeminiAgent(
                 .put("parameters", JSONObject().put("type", "OBJECT")
                     .put("properties", JSONObject().put("name", appName))
                     .put("required", JSONArray().put("name")))
-            return JSONArray().put(JSONObject().put("functionDeclarations", JSONArray().put(face).put(time).put(app)))
+            val action = JSONObject().put("type", "STRING").put("enum", JSONArray(DeviceCommands.ACTIONS))
+            val value = JSONObject().put("type", "STRING").put("description",
+                "Запрос для поиска или карт, адрес сайта, номер телефона, секунды для таймера или ЧЧ:ММ для будильника. Для остальных команд не нужен.")
+            val command = JSONObject()
+                .put("name", "phone_command")
+                .put("description", "Выполняет команду на телефоне по просьбе пользователя.")
+                .put("parameters", JSONObject().put("type", "OBJECT")
+                    .put("properties", JSONObject().put("action", action).put("value", value))
+                    .put("required", JSONArray().put("action")))
+            return JSONArray().put(JSONObject().put("functionDeclarations", JSONArray().put(face).put(time).put(app).put(command)))
         }
 
-        fun runTool(name: String, args: JSONObject?, faceSignals: JSONObject?, now: () -> Date = { Date() }, openApp: ((String) -> JSONObject)? = null): JSONObject = when (name) {
+        fun runTool(name: String, args: JSONObject?, faceSignals: JSONObject?, now: () -> Date = { Date() }, device: ((String, JSONObject?) -> JSONObject)? = null): JSONObject = when (name) {
             "get_face_signals" ->
                 if (faceSignals == null) JSONObject().put("available", false).put("reason", "Пользователь не передал показатели сканера.")
                 else JSONObject(faceSignals.toString()).put("available", true)
@@ -78,8 +89,8 @@ class GeminiAgent(
                     JSONObject().put("timeZone", zone.id).put("now", format.format(now()))
                 }
             }
-            "open_app" -> openApp?.invoke(args?.optString("name").orEmpty())
-                ?: JSONObject().put("opened", false).put("reason", "Открытие приложений недоступно.")
+            "open_app", "phone_command" -> device?.invoke(name, args)
+                ?: JSONObject().put("done", false).put("reason", "Команды телефона недоступны.")
             else -> JSONObject().put("error", "Неизвестный инструмент: $name")
         }
 
@@ -143,7 +154,7 @@ class GeminiAgent(
                 if (call != null) {
                     val functionResponse = JSONObject()
                         .put("name", call.getString("name"))
-                        .put("response", runTool(call.getString("name"), call.optJSONObject("args"), faceSignals, now, openApp))
+                        .put("response", runTool(call.getString("name"), call.optJSONObject("args"), faceSignals, now, device))
                     if (call.has("id")) functionResponse.put("id", call.getString("id"))
                     results.put(JSONObject().put("functionResponse", functionResponse))
                 } else if (!part.optBoolean("thought")) {

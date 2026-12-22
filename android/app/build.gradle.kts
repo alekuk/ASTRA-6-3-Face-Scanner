@@ -24,8 +24,8 @@ android {
         applicationId = "com.astra.facescanner"
         minSdk = 23
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.7"
+        versionCode = 9
+        versionName = "1.8"
     }
 }
 dependencies {
