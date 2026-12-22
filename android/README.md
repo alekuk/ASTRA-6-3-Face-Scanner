@@ -1,6 +1,6 @@
 # ASTRA 6.3 Face Scanner (Android starter)
 
-Starter project: live front-camera preview and on-device face detection using CameraX + ML Kit.
+Starter project: live full-screen camera preview and on-device face detection using CameraX + ML Kit.
 
 ## Build
 1. Install Android Studio (recent stable) and Android SDK 35.
@@ -9,7 +9,7 @@ Starter project: live front-camera preview and on-device face detection using Ca
 4. Run on an Android phone and grant camera permission.
 
 ## Included
-- Camera permission and front-camera preview.
+- Full-screen camera preview with a button to switch between the front and back cameras.
 - Face detection and ML Kit smile/eye-open probability signals.
 - Dark sci-fi styled basic UI.
 
