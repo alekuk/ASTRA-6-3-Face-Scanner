@@ -92,19 +92,27 @@ class MainActivity : ComponentActivity() {
             setTextColor(Color.rgb(180, 195, 220)); setPadding(8, 16, 8, 8)
         }
         switchButton = Button(this).apply {
-            text = "Сменить камеру"
+            text = "Камера ⟲"
             isEnabled = false
             setOnClickListener { switchCamera() }
         }
         val chatButton = Button(this).apply {
-            text = "Чат с ASTRA AI"
+            text = "Чат"
             setOnClickListener {
                 startActivity(Intent(this@MainActivity, ChatActivity::class.java)
                     .putExtra(ChatActivity.EXTRA_FACE_SIGNALS, faceSignals))
             }
         }
+        val voiceButton = Button(this).apply {
+            text = "Голос"
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, VoiceActivity::class.java)
+                    .putExtra(ChatActivity.EXTRA_FACE_SIGNALS, faceSignals))
+            }
+        }
         val buttons = LinearLayout(this).apply {
             addView(switchButton, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(voiceButton, LinearLayout.LayoutParams(0, -2, 1f))
             addView(chatButton, LinearLayout.LayoutParams(0, -2, 1f))
         }
         top.addView(title)

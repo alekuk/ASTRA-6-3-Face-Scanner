@@ -1,0 +1,95 @@
+package com.astra.facescanner
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Сообщения Gemini Live API (BidiGenerateContent). Без Android-зависимостей, чтобы тестировать на JVM. */
+object LiveProtocol {
+    const val INPUT_RATE = 16_000
+    const val OUTPUT_RATE = 24_000
+
+    class ToolCall(val id: String?, val name: String, val args: JSONObject?)
+
+    class Event(
+        val setupComplete: Boolean,
+        val audio: List<String>,
+        val heard: String,
+        val said: String,
+        val interrupted: Boolean,
+        val turnComplete: Boolean,
+        val toolCalls: List<ToolCall>,
+        val goAway: Boolean
+    )
+
+    /** Модели с голосовым диалогом из ответа ListModels, самые подходящие первыми. */
+    fun pickLiveModels(listModels: JSONObject): List<String> {
+        val models = listModels.optJSONArray("models") ?: return emptyList()
+        val names = (0 until models.length()).map { models.getJSONObject(it) }
+            .filter { model ->
+                val methods = model.optJSONArray("supportedGenerationMethods") ?: JSONArray()
+                (0 until methods.length()).any { methods.getString(it) == "bidiGenerateContent" }
+            }
+            .map { it.getString("name") }
+            .filterNot { name -> listOf("translate", "transcribe", "tts").any { it in name } }
+        val version = Regex("""gemini-(?:live-)?(\d+(?:\.\d+)?)""")
+        return names.sortedWith(
+            compareByDescending<String> { "flash" in it }
+                .thenByDescending { "live" in it || "native-audio" in it }
+                .thenByDescending { version.find(it)?.groupValues?.get(1)?.toDouble() ?: 0.0 }
+                .thenByDescending { it }
+        )
+    }
+
+    fun setup(model: String, systemPrompt: String, tools: JSONArray): String = JSONObject().put(
+        "setup", JSONObject()
+            .put("model", model)
+            .put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("AUDIO")))
+            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
+            .put("tools", tools)
+            .put("inputAudioTranscription", JSONObject())
+            .put("outputAudioTranscription", JSONObject())
+    ).toString()
+
+    fun audio(base64Pcm: String): String = JSONObject().put(
+        "realtimeInput", JSONObject().put(
+            "audio", JSONObject().put("data", base64Pcm).put("mimeType", "audio/pcm;rate=$INPUT_RATE")
+        )
+    ).toString()
+
+    fun toolResponse(results: List<Pair<ToolCall, JSONObject>>): String {
+        val responses = JSONArray()
+        results.forEach { (call, result) ->
+            val item = JSONObject().put("name", call.name).put("response", result)
+            if (call.id != null) item.put("id", call.id)
+            responses.put(item)
+        }
+        return JSONObject().put("toolResponse", JSONObject().put("functionResponses", responses)).toString()
+    }
+
+    fun parse(message: String): Event {
+        val json = JSONObject(message)
+        val content = json.optJSONObject("serverContent")
+        val parts = content?.optJSONObject("modelTurn")?.optJSONArray("parts") ?: JSONArray()
+        val audio = (0 until parts.length()).mapNotNull {
+            parts.getJSONObject(it).optJSONObject("inlineData")?.optString("data")?.ifEmpty { null }
+        }
+        val calls = json.optJSONObject("toolCall")?.optJSONArray("functionCalls") ?: JSONArray()
+        return Event(
+            setupComplete = json.has("setupComplete"),
+            audio = audio,
+            heard = content?.optJSONObject("inputTranscription")?.optString("text").orEmpty(),
+            said = content?.optJSONObject("outputTranscription")?.optString("text").orEmpty(),
+            interrupted = content?.optBoolean("interrupted") == true,
+            turnComplete = content?.optBoolean("turnComplete") == true,
+            toolCalls = (0 until calls.length()).map {
+                val call = calls.getJSONObject(it)
+                ToolCall(
+                    if (call.has("id")) call.getString("id") else null,
+                    call.getString("name"),
+                    call.optJSONObject("args")
+                )
+            },
+            goAway = json.has("goAway")
+        )
+    }
+}

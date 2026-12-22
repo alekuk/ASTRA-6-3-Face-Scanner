@@ -29,7 +29,7 @@ class GeminiAgent(
         private val FALLBACK_MODELS = listOf("gemini-3.7-flash", "gemini-flash-latest")
         private val OVERLOAD_CODES = setOf(500, 503)
         private val RETRY_DELAYS = longArrayOf(2_000, 5_000)
-        private val SYSTEM_PROMPT = listOf(
+        val SYSTEM_PROMPT = listOf(
             "Ты ASTRA AI 6.3 — доброжелательный, точный русскоязычный ИИ-агент. Отвечай ясно, кратко и безопасно.",
             "Если вопрос касается текущей даты или времени — вызови get_current_time.",
             "Если пользователь спрашивает о своём лице или результатах сканирования — вызови get_face_signals.",
@@ -37,7 +37,7 @@ class GeminiAgent(
             "Не утверждай, что можешь выявлять ложь, мысли или скрытые чувства по лицу."
         ).joinToString(" ")
 
-        private fun tools(): JSONArray {
+        fun tools(): JSONArray {
             val face = JSONObject()
                 .put("name", "get_face_signals")
                 .put("description", "Показатели последнего скана лица: количество лиц, вероятность улыбки и открытости глаз (0–100). Доступны, только если пользователь разрешил их передачу.")
@@ -49,6 +49,26 @@ class GeminiAgent(
                 .put("description", "Текущие дата и время.")
                 .put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject().put("timeZone", timeZone)))
             return JSONArray().put(JSONObject().put("functionDeclarations", JSONArray().put(face).put(time)))
+        }
+
+        fun runTool(name: String, args: JSONObject?, faceSignals: JSONObject?, now: () -> Date = { Date() }): JSONObject = when (name) {
+            "get_face_signals" ->
+                if (faceSignals == null) JSONObject().put("available", false).put("reason", "Пользователь не передал показатели сканера.")
+                else JSONObject(faceSignals.toString()).put("available", true)
+            "get_current_time" -> {
+                val requested = args?.optString("timeZone").orEmpty()
+                val zone = when {
+                    requested.isEmpty() -> TimeZone.getDefault()
+                    requested in TimeZone.getAvailableIDs() -> TimeZone.getTimeZone(requested)
+                    else -> null
+                }
+                if (zone == null) JSONObject().put("error", "Неизвестный часовой пояс.")
+                else {
+                    val format = SimpleDateFormat("EEEE, d MMMM yyyy, HH:mm:ss", Locale("ru")).apply { timeZone = zone }
+                    JSONObject().put("timeZone", zone.id).put("now", format.format(now()))
+                }
+            }
+            else -> JSONObject().put("error", "Неизвестный инструмент: $name")
         }
 
         private fun textTurn(role: String, text: String) =
@@ -111,7 +131,7 @@ class GeminiAgent(
                 if (call != null) {
                     val functionResponse = JSONObject()
                         .put("name", call.getString("name"))
-                        .put("response", runTool(call.getString("name"), call.optJSONObject("args"), faceSignals))
+                        .put("response", runTool(call.getString("name"), call.optJSONObject("args"), faceSignals, now))
                     if (call.has("id")) functionResponse.put("id", call.getString("id"))
                     results.put(JSONObject().put("functionResponse", functionResponse))
                 } else if (!part.optBoolean("thought")) {
@@ -126,26 +146,6 @@ class GeminiAgent(
             contents.put(JSONObject().put("role", "user").put("parts", results))
         }
         throw IOException("Агент превысил лимит шагов.")
-    }
-
-    private fun runTool(name: String, args: JSONObject?, faceSignals: JSONObject?): JSONObject = when (name) {
-        "get_face_signals" ->
-            if (faceSignals == null) JSONObject().put("available", false).put("reason", "Пользователь не передал показатели сканера.")
-            else JSONObject(faceSignals.toString()).put("available", true)
-        "get_current_time" -> {
-            val requested = args?.optString("timeZone").orEmpty()
-            val zone = when {
-                requested.isEmpty() -> TimeZone.getDefault()
-                requested in TimeZone.getAvailableIDs() -> TimeZone.getTimeZone(requested)
-                else -> null
-            }
-            if (zone == null) JSONObject().put("error", "Неизвестный часовой пояс.")
-            else {
-                val format = SimpleDateFormat("EEEE, d MMMM yyyy, HH:mm:ss", Locale("ru")).apply { timeZone = zone }
-                JSONObject().put("timeZone", zone.id).put("now", format.format(now()))
-            }
-        }
-        else -> JSONObject().put("error", "Неизвестный инструмент: $name")
     }
 
     private fun describeError(code: Int, json: JSONObject?): String {

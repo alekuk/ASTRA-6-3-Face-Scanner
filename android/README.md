@@ -18,5 +18,8 @@ The button «Чат с ASTRA AI» opens a chat that calls the Gemini API directl
 
 Chat messages are sent to Google Gemini. Scan values (smile / eye-open percentages, no images) are sent only when the checkbox in the chat is turned on; it is off by default.
 
+## Voice conversation
+The «Голос» button starts a real-time spoken conversation using the Gemini Live API. You can interrupt the answer by speaking. The app picks a voice-capable model from the list available to your key. While the screen is open, microphone audio is streamed to Google; it stops when you leave the screen.
+
 ## Important limitation
 This is a face-signal demo, **not a lie detector**. Facial movements and smile/eye probabilities cannot reliably establish whether a person is lying. No camera frames are saved or uploaded by this app.
