@@ -29,10 +29,6 @@ jobs:
         env:
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
         run: |
-          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=test -keyout k.pem -out c.pem
-          openssl pkcs12 -export -inkey k.pem -in c.pem -name astra -passout pass:test123 -out t.p12
-          echo "::notice title=test-cert::$(openssl x509 -in c.pem -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr A-F a-f)"
-          SIGNING_KEY="test123:$(base64 t.p12)"
           if [ -n "$SIGNING_KEY" ]; then
             key=$(printf %s "$SIGNING_KEY" | tr -d '[:space:]')
             export SIGNING_PASSWORD="${key%%:*}" SIGNING_STORE="$RUNNER_TEMP/astra.p12"
