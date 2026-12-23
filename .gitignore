@@ -4,3 +4,4 @@ build/
 local.properties
 .env
 android/app/src/main/assets/sface.onnx
+android/app/src/androidTest/assets/
