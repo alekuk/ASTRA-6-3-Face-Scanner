@@ -9,6 +9,7 @@ import android.graphics.Rect
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -29,6 +30,11 @@ class ScreenService : AccessibilityService() {
     }
 
     private class Element(val node: AccessibilityNodeInfo, val label: String)
+
+    /** Отправка, ждущая голосового «да». Запоминаем, что именно было набрано. */
+    private class Pending(val item: Element, val app: String, val typed: String, val created: Long = SystemClock.elapsedRealtime())
+
+    private var pending: Pending? = null
 
     private var elements = emptyList<Element>()
     private var dialog: View? = null
@@ -58,7 +64,12 @@ class ScreenService : AccessibilityService() {
         if (dialog != null) return failed("Ждём, пока пользователь нажмёт кнопку в окне подтверждения.")
         return when (action) {
             "read" -> read(root)
-            "tap" -> tap(args)
+            "tap" -> tap(root, args)
+            "confirm" -> confirmByVoice(root)
+            "cancel" -> {
+                pending = null
+                JSONObject().put("done", true).put("sent", false)
+            }
             "type" -> type(args)
             "scroll_down", "scroll_up" -> scroll(root, action == "scroll_down")
             "back" -> result(performGlobalAction(GLOBAL_ACTION_BACK))
@@ -116,17 +127,60 @@ class ScreenService : AccessibilityService() {
 
     private fun stale() = failed("Элемент не найден или изменился. Сначала прочитай экран заново.")
 
-    private fun tap(args: JSONObject?): JSONObject {
+    private fun tap(root: AccessibilityNodeInfo, args: JSONObject?): JSONObject {
         val item = element(args) ?: return stale()
         var target: AccessibilityNodeInfo? = item.node
         while (target != null && !target.isClickable) target = target.parent
         val label = item.label + " " + target?.let { labelOf(it) }.orEmpty()
         val viewId = item.node.viewIdResourceName.orEmpty() + " " + target?.viewIdResourceName.orEmpty()
-        if (ScreenRules.needsConfirmation(label, viewId)) {
+        val app = root.packageName?.toString().orEmpty()
+        val kind = ScreenRules.confirmation(label, viewId, app)
+        if (kind == ScreenRules.Confirm.VOICE && VoiceConsent.voiceActive) {
+            pending = Pending(item, app, typedText(root))
+            VoiceConsent.reset()
+            return JSONObject().put("done", false).put("needs_voice_confirmation", true).put(
+                "next", "Ещё не отправлено. Коротко назови, кому и что отправляешь, спроси «Отправить?» и молча жди ответа. " +
+                    "После согласия вызови screen_action confirm, после отказа — cancel."
+            )
+        }
+        if (kind != ScreenRules.Confirm.NONE) {
             val shown = item.label.ifEmpty { viewId.trim().substringAfter('/') }
             handler.post { confirm(shown, item) }
             return failed("Нужно подтверждение: на экране показано окно. Попроси пользователя нажать «Разрешить», затем прочитай экран.")
         }
+        return result(click(item.node, target))
+    }
+
+    private fun typedText(root: AccessibilityNodeInfo): String {
+        val text = StringBuilder()
+        fun visit(node: AccessibilityNodeInfo) {
+            if (node.isEditable && !node.isPassword) text.append(node.text ?: "").append('\n')
+            for (i in 0 until node.childCount) node.getChild(i)?.let { visit(it) }
+        }
+        visit(root)
+        return text.toString()
+    }
+
+    private fun confirmByVoice(root: AccessibilityNodeInfo): JSONObject {
+        val waiting = pending ?: return failed("Нечего подтверждать.")
+        if (SystemClock.elapsedRealtime() - waiting.created > 60_000) {
+            pending = null
+            return failed("Прошло слишком много времени. Прочитай экран и спроси заново.")
+        }
+        when (VoiceConsent.answer()) {
+            null -> return failed("Приложение не услышало «да». Переспроси «Отправить?» и дождись ответа.")
+            false -> {
+                pending = null
+                return failed("Пользователь отказался. Не отправляй.")
+            }
+            true -> pending = null
+        }
+        val item = waiting.item
+        val unchanged = root.packageName?.toString() == waiting.app && typedText(root) == waiting.typed &&
+            item.node.refresh() && item.node.isVisibleToUser && (!item.node.isClickable || labelOf(item.node) == item.label)
+        if (!unchanged) return failed("Экран изменился после вопроса, не отправлено. Прочитай экран и спроси заново.")
+        var target: AccessibilityNodeInfo? = item.node
+        while (target != null && !target.isClickable) target = target.parent
         return result(click(item.node, target))
     }
 

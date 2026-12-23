@@ -9,6 +9,24 @@ object ScreenRules {
         RegexOption.IGNORE_CASE
     )
 
+    enum class Confirm { NONE, VOICE, SCREEN }
+
+    private val sending = Regex("отправ|опублик|поделиться|send|publish|post|share|submit", RegexOption.IGNORE_CASE)
+    // Деньги, удаление, установка, звонки и выход — только кнопкой на экране.
+    private val serious = Regex(
+        "оплат|плати|купить|покуп|заказ|перев|деньг|удал|стереть|очистить|выйти|установить|подписаться|позвонить|вызов|" +
+            "pay|buy|purchase|order|checkout|transfer|money|delete|remove|erase|clear|log ?out|sign ?out|install|subscribe|call|\\$|€|₽",
+        RegexOption.IGNORE_CASE
+    )
+    private val moneyApps = Regex("bank|wallet|pay|money|finance", RegexOption.IGNORE_CASE)
+
+    fun confirmation(label: String, viewId: String, packageName: String): Confirm {
+        if (!needsConfirmation(label, viewId)) return Confirm.NONE
+        val text = label + " " + viewId.substringAfter('/').replace('_', ' ')
+        val simpleSend = sending.containsMatchIn(text) && !serious.containsMatchIn(text) && !moneyApps.containsMatchIn(packageName)
+        return if (simpleSend) Confirm.VOICE else Confirm.SCREEN
+    }
+
     /** Настройки и установщики: здесь ассистент мог бы выдать себе права, поэтому доступ закрыт. */
     private val blocked = listOf(
         "com.android.settings", "packageinstaller", "permissioncontroller", "com.miui.securitycenter",

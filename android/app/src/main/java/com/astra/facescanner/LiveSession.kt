@@ -224,6 +224,7 @@ class LiveSession(
                     listener.onStatus("ИИ видит и слушает")
                 } else {
                     everReady = true
+                    VoiceConsent.voiceActive = true
                     lastUserSpeech = SystemClock.elapsedRealtime()
                     runCatching { startAudio() }
                         .onSuccess {
@@ -244,6 +245,7 @@ class LiveSession(
             if (event.heard.isNotEmpty() || event.audio.isNotEmpty()) lastActivity = SystemClock.elapsedRealtime()
             listener.onTranscript("Вы", event.heard)
             listener.onTranscript("ASTRA AI", event.said)
+            if (event.heard.isNotEmpty() && !playing) VoiceConsent.hear(event.heard)
             if (event.heard.isNotEmpty()) {
                 screenSteps = 0
                 lastUserSpeech = SystemClock.elapsedRealtime()
@@ -262,7 +264,12 @@ class LiveSession(
                             JSONObject().put("done", false).put("reason", "Слишком много действий подряд. Спроси пользователя, продолжать ли.")
                         } else GeminiAgent.runTool(it.name, it.args, signals, device = listener::device)
                     }))
-                }, if (screen) 900L else 0L)
+                }, when {
+                    // Расшифровка «да» может прийти чуть позже вызова инструмента.
+                    event.toolCalls.any { it.args?.optString("action") == "confirm" } -> 1_800L
+                    screen -> 900L
+                    else -> 0L
+                })
             }
             if (event.turnComplete) {
                 promptSentAt = 0L
@@ -365,6 +372,8 @@ class LiveSession(
     fun close() {
         if (closed) return
         closed = true
+        VoiceConsent.voiceActive = false
+        VoiceConsent.reset()
         handler.removeCallbacksAndMessages(null)
         socket?.close(1000, null)
         // stop() прерывает блокирующие read/write; освобождают объекты их потоки.
