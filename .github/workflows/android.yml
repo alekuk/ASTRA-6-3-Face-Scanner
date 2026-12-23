@@ -23,6 +23,14 @@ jobs:
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: "8.9" }
+      - name: Download face recognition model (OpenCV Zoo SFace, Apache-2.0)
+        run: |
+          mkdir -p android/app/src/main/assets
+          curl -fsSL --retry 3 -o android/app/src/main/assets/sface.onnx \
+            https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_recognition_sface/face_recognition_sface_2021dec_int8.onnx
+          echo "2b0e941e6f16cc048c20aee0c8e31f569118f65d702914540f7bfdc14048d78a  android/app/src/main/assets/sface.onnx" | sha256sum -c
+          pip install -q onnxruntime numpy
+          python3 -c "import numpy as np, onnxruntime as o; s=o.InferenceSession('android/app/src/main/assets/sface.onnx'); r=s.run(None,{s.get_inputs()[0].name:np.zeros((1,3,112,112),'float32')})[0]; assert r.shape==(1,128), r.shape"
       - name: Test and build
         working-directory: android
         shell: bash
@@ -47,3 +55,22 @@ jobs:
         with:
           name: astra-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+  export-apk:
+    needs: android
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: astra-debug-apk }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "::notice title=apk-info::$(sha256sum app-debug.apk | cut -d' ' -f1)"
+          split -b 8M -d app-debug.apk part-
+          shas=""
+          for p in part-*; do
+            base64 -w0 "$p" | jq -Rs '{content: ., encoding: "base64"}' > blob.json
+            shas="$shas $(gh api "repos/$GITHUB_REPOSITORY/git/blobs" --input blob.json --jq .sha)"
+          done
+          echo "::notice title=apk-blobs::$shas"

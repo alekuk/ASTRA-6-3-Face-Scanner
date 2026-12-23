@@ -13,6 +13,13 @@ import android.provider.Settings
 import android.util.Base64
 import android.view.View
 import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.Toast
+import android.text.InputFilter
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.face.Face
+import org.json.JSONArray
+import kotlin.math.abs
 import java.io.ByteArrayOutputStream
 import java.io.File
 import android.os.Bundle
@@ -53,6 +60,7 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
         FaceDetection.getClient(
             FaceDetectorOptions.Builder()
                 .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+                .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
                 .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
                 .build()
         )
@@ -62,6 +70,14 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
     private var screenAsked = false
     @Volatile private var live: LiveSession? = null
     private var lastFrameAt = 0L
+    private var lastRecognitionAt = 0L
+    private val faceStore by lazy { FaceStore(File(filesDir, "faces.json")) }
+    // Модель и найденные имена использует только поток анализа.
+    private var recognizer: FaceRecognizer? = null
+    private var names = emptyList<String>()
+    private val greeted = HashMap<String, Long>()
+    private class Enrollment(val name: String, val samples: MutableList<FloatArray> = mutableListOf(), val started: Long = SystemClock.elapsedRealtime())
+    @Volatile private var enrollment: Enrollment? = null
     private var lastSpeaker = ""
     private val heard = StringBuilder()
     private val said = StringBuilder()
@@ -153,12 +169,23 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
             addView(aiButton, LinearLayout.LayoutParams(0, -2, 1f))
             addView(chatButton, LinearLayout.LayoutParams(0, -2, 1f))
         }
+        val faceButtons = LinearLayout(this).apply {
+            addView(Button(this@MainActivity).apply {
+                text = "Запомнить лицо"
+                setOnClickListener { askName() }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(Button(this@MainActivity).apply {
+                text = "Мои лица"
+                setOnClickListener { showPeople() }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+        }
         top.addView(title)
         top.addView(status)
         bottom.addView(aiStatus)
         bottom.addView(caption, LinearLayout.LayoutParams(-1, -2))
         bottom.addView(details)
         bottom.addView(commentBox)
+        bottom.addView(faceButtons, LinearLayout.LayoutParams(-1, -2))
         bottom.addView(buttons, LinearLayout.LayoutParams(-1, -2))
         root.addView(preview, FrameLayout.LayoutParams(-1, -1))
         root.addView(top, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
@@ -223,8 +250,11 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
                 runCatching { encodeFrame(proxy) }.onSuccess { frame -> runOnUiThread { session.sendFrame(frame) } }
             }
             val input = InputImage.fromMediaImage(media, proxy.imageInfo.rotationDegrees)
-            detector.process(input)
-                .addOnSuccessListener { faces ->
+            runCatching { Tasks.await(detector.process(input)) }
+                .onSuccess { faces ->
+                    // Ошибка распознавания имён не должна останавливать сканер.
+                    runCatching { recognize(proxy, faces) }.onFailure { names = emptyList() }
+                    val known = names
                     runOnUiThread {
                         if (faces.isEmpty()) {
                             faceSignals = null
@@ -232,12 +262,14 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
                             details.text = "Расположитесь перед камерой при хорошем освещении."
                         } else {
                             val face = faces.first()
-                            status.text = "ЛИЦО ОБНАРУЖЕНО • ${faces.size}"
+                            status.text = if (known.isEmpty()) "ЛИЦО ОБНАРУЖЕНО • ${faces.size}" else "УЗНАЮ: ${known.joinToString()}"
+                            greet(known)
                             val smile = face.smilingProbability?.let { "${(it * 100).toInt()}%" } ?: "нет данных"
                             val left = face.leftEyeOpenProbability?.let { "${(it * 100).toInt()}%" } ?: "нет данных"
                             val right = face.rightEyeOpenProbability?.let { "${(it * 100).toInt()}%" } ?: "нет данных"
                             faceSignals = JSONObject().apply {
                                 put("faces", faces.size)
+                                if (known.isNotEmpty()) put("recognizedByApp", JSONArray(known))
                                 face.smilingProbability?.let { put("smile", (it * 100).toInt()) }
                                 face.leftEyeOpenProbability?.let { put("leftEyeOpen", (it * 100).toInt()) }
                                 face.rightEyeOpenProbability?.let { put("rightEyeOpen", (it * 100).toInt()) }
@@ -249,8 +281,8 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
                         }
                     }
                 }
-                .addOnFailureListener { runOnUiThread { status.text = "АНАЛИЗ НЕДОСТУПЕН" } }
-                .addOnCompleteListener { proxy.close() }
+                .onFailure { runOnUiThread { status.text = "АНАЛИЗ НЕДОСТУПЕН" } }
+            proxy.close()
         }
         try {
             provider.unbindAll()
@@ -259,6 +291,91 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
         } catch (e: Exception) {
             status.text = "Не удалось запустить камеру"
         }
+    }
+
+    /** Поток анализа: дважды в секунду сверяет лица с добавленными людьми и набирает образцы. */
+    private fun recognize(proxy: ImageProxy, faces: List<Face>) {
+        val adding = enrollment
+        if (faces.isEmpty()) names = emptyList()
+        val now = SystemClock.elapsedRealtime()
+        if (adding != null && now - adding.started > 20_000) {
+            enrollment = null
+            toast("Не получилось: держите в кадре одно лицо, прямо и при хорошем свете.")
+        }
+        val people = faceStore.people
+        if (faces.isEmpty() || (people.isEmpty() && adding == null) || now - lastRecognitionAt < 500) return
+        lastRecognitionAt = now
+        val model = recognizer ?: FaceRecognizer(applicationContext).also { recognizer = it }
+        val source = proxy.toBitmap()
+        val rotation = Matrix().apply { postRotate(proxy.imageInfo.rotationDegrees.toFloat()) }
+        val upright = Bitmap.createBitmap(source, 0, 0, source.width, source.height, rotation, true)
+        val largest = faces.sortedByDescending { it.boundingBox.width() }.take(3)
+        names = largest.mapNotNull { face -> model.embed(upright, face)?.let { FaceMath.match(it, people) } }.distinct()
+
+        // Образцы берём, только когда лицо одно, крупное и смотрит почти прямо.
+        val face = faces.singleOrNull() ?: return
+        if (adding == null || abs(face.headEulerAngleY) > 20 || face.boundingBox.width() < 100) return
+        adding.samples.add(model.embed(upright, face) ?: return)
+        if (adding.samples.size >= 6) {
+            enrollment = null
+            faceStore.put(adding.name, adding.samples)
+            toast("Запомнил: ${adding.name}")
+        }
+    }
+
+    private fun toast(text: String) = runOnUiThread { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
+
+    /** Сообщает включённому ИИ, кто появился в кадре (не чаще раза в 5 минут на человека). */
+    private fun greet(known: List<String>) {
+        val session = live ?: return
+        val now = SystemClock.elapsedRealtime()
+        val new = known.filter { now - (greeted[it] ?: -300_000L) >= 300_000L }
+        if (new.isEmpty()) return
+        if (session.tell("(Сообщение приложения, не слова пользователя.) Распознавание на телефоне узнало в кадре: ${new.joinToString()}. Коротко поприветствуй по имени.")) {
+            new.forEach { greeted[it] = now }
+        }
+    }
+
+    private fun askName() {
+        val name = EditText(this).apply {
+            hint = "Имя"
+            filters = arrayOf(InputFilter.LengthFilter(40))
+        }
+        val consent = CheckBox(this).apply { text = "Этот человек согласен, чтобы приложение узнавало его по лицу" }
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(40, 16, 40, 0)
+            addView(name)
+            addView(consent)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Запомнить лицо")
+            .setView(form)
+            .setPositiveButton("Начать") { _, _ ->
+                // Убираем символы, которыми имя могло бы притвориться инструкцией для ИИ.
+                val clean = name.text.toString().filter { it.isLetterOrDigit() || it == ' ' || it == '-' }.trim()
+                if (clean.isEmpty() || !consent.isChecked) toast("Нужны имя и согласие человека.")
+                else {
+                    enrollment = Enrollment(clean)
+                    toast("Смотрите прямо в камеру несколько секунд…")
+                }
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    private fun showPeople() {
+        val known = faceStore.people.keys.sorted()
+        val dialog = AlertDialog.Builder(this).setTitle("Мои лица").setNegativeButton("Закрыть", null)
+        if (known.isEmpty()) dialog.setMessage("Пока никого. Нажмите «Запомнить лицо».")
+        else dialog.setItems(known.toTypedArray()) { _, index ->
+            val name = known[index]
+            AlertDialog.Builder(this).setMessage("Забыть лицо «$name»?")
+                .setPositiveButton("Забыть") { _, _ -> faceStore.remove(name) }
+                .setNegativeButton("Отмена", null)
+                .show()
+        }
+        dialog.show()
     }
 
     /** Кадр в правильной ориентации, не больше 768 px, JPEG в base64. */
@@ -434,7 +551,10 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
     override fun onDestroy() {
         super.onDestroy()
         if (live != null) stopLive("ИИ остановлен")
+        executor.execute {
+            recognizer?.close()
+            detector.close()
+        }
         executor.shutdown()
-        detector.close()
     }
 }
