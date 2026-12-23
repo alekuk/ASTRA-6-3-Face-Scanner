@@ -42,5 +42,8 @@ Face detection runs on every frame. The live AI switches itself off after 1 minu
 ## Call test
 «Тест звонка» checks whether talking on a call through the speakerphone is possible on a particular phone: it speaks three test phrases with different audio attributes and measures whether the microphone returns sound during the call. Nothing is stored or sent. Android does not let ordinary apps read or write the call audio directly.
 
+## Wake phrase
+«Салам: вкл» keeps a foreground service listening for «салам алейкум» and opens the app with the live AI. Recognition runs offline with Vosk (`vosk-model-small-ru-0.22`, Apache-2.0), downloaded once on the phone and checksum-verified. It needs «display over other apps», does nothing while the phone is locked, and has to be resumed by opening the app once after a reboot.
+
 ## Important limitation
 This is a face-signal demo, **not a lie detector**. Facial movements and smile/eye probabilities cannot reliably establish whether a person is lying. No camera frames are saved; they are uploaded only while the live AI is on.

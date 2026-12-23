@@ -43,6 +43,7 @@ class CallTestActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WakeService.testActive = true
         report = TextView(this).apply {
             textSize = 17f
             setTextColor(Color.WHITE)
@@ -159,6 +160,7 @@ class CallTestActivity : ComponentActivity() {
 
     override fun onDestroy() {
         closed = true
+        WakeService.testActive = false
         speech?.shutdown()
         super.onDestroy()
     }

@@ -55,3 +55,34 @@ jobs:
         with:
           name: astra-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+  emulator:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.9" }
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng sox >/dev/null
+          mkdir -p android/app/src/main/assets android/app/src/androidTest/assets
+          curl -fsSL -o android/app/src/main/assets/sface.onnx https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_recognition_sface/face_recognition_sface_2021dec_int8.onnx
+          cd android/app/src/androidTest/assets
+          curl -fsSL -o face.jpg https://raw.githubusercontent.com/opencv/opencv/4.x/samples/data/lena.jpg
+          curl -fsSL -o other.jpg https://raw.githubusercontent.com/opencv/opencv/4.x/samples/data/messi5.jpg
+          curl -fsSL -o model.zip https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip
+          for p in "hello:салам алейкум" "other:привет как у тебя дела"; do
+            espeak-ng -v ru -s 140 -w raw.wav "${p#*:}"
+            sox raw.wav -r 16000 -c 1 -b 16 "${p%%:*}.wav" pad 0.5 1
+          done
+          rm raw.wav
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          working-directory: android
+          script: |
+            gradle :app:connectedDebugAndroidTest -Pemulator > it.log 2>&1 || true
+            echo "::notice title=emu::$(grep -E 'BUILD|Tests on|Test\b|Exception|Error|распознана|срабатывание|FAILED|^e: ' it.log | head -25 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"

@@ -23,6 +23,7 @@ import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.face.Face
 import org.json.JSONArray
 import kotlin.math.abs
+import kotlin.concurrent.thread
 import java.io.ByteArrayOutputStream
 import java.io.File
 import android.os.Bundle
@@ -51,8 +52,9 @@ import com.google.mlkit.vision.face.FaceDetectorOptions
 import java.util.concurrent.Executors
 
 class MainActivity : ComponentActivity(), LiveSession.Listener {
-    private companion object {
-        const val SAMPLES = 5
+    companion object {
+        private const val SAMPLES = 5
+        const val EXTRA_START_AI = "startAi"
     }
 
     private lateinit var preview: PreviewView
@@ -74,6 +76,11 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
     }
     private var visible = false
     private var overlayAsked = false
+    private var startAiRequested = false
+    private lateinit var wakeButton: Button
+    private val wakePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) enableWake() else showAiStatus("Нет доступа к микрофону.")
+    }
     private var screenAsked = false
     @Volatile private var live: LiveSession? = null
     private var lastFrameAt = 0L
@@ -201,6 +208,10 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
                 startActivity(Intent(this@MainActivity, CallTestActivity::class.java))
             }
         }, LinearLayout.LayoutParams(0, -2, 1f))
+        wakeButton = Button(this).apply { setOnClickListener { toggleWake() } }
+        faceButtons.addView(wakeButton, LinearLayout.LayoutParams(0, -2, 1f))
+        updateWakeButton(prefs().getBoolean(WakeService.PREFERENCE, false))
+        takeStartRequest(intent)
         top.addView(title)
         top.addView(status)
         top.addView(hintView)
@@ -508,6 +519,7 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
         commentBox.visibility = View.VISIBLE
         caption.text = ""
         caption.visibility = View.VISIBLE
+        WakeService.aiActive = true
         live = LiveSession(this, apiKey, this).also {
             it.commentary = commentBox.isChecked
             it.connect()
@@ -540,6 +552,88 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
     private fun stopLive(message: String) {
         live?.close()
         onEnded(message)
+    }
+
+    private fun prefs() = getSharedPreferences("astra_ai", MODE_PRIVATE)
+
+    private fun updateWakeButton(enabled: Boolean) {
+        wakeButton.text = if (enabled) "Салам: вкл" else "Салам: выкл"
+    }
+
+    private fun toggleWake() {
+        if (prefs().getBoolean(WakeService.PREFERENCE, false)) {
+            prefs().edit().putBoolean(WakeService.PREFERENCE, false).apply()
+            stopService(Intent(this, WakeService::class.java))
+            updateWakeButton(false)
+            showAiStatus("Запуск по фразе выключен")
+            return
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            wakePermission.launch(Manifest.permission.RECORD_AUDIO)
+        } else enableWake()
+    }
+
+    private fun enableWake() {
+        // Без этого разрешения Android не даст открыть приложение из фона.
+        if (!Settings.canDrawOverlays(this)) {
+            showAiStatus("Включите «Поверх других приложений», вернитесь и нажмите «Салам» ещё раз.")
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            return
+        }
+        if (WakeModel.isReady(filesDir)) {
+            prefs().edit().putBoolean(WakeService.PREFERENCE, true).apply()
+            startWake()
+            showAiStatus("Скажите «Салам алейкум»")
+            return
+        }
+        wakeButton.isEnabled = false
+        showAiStatus("Скачиваю модель распознавания (46 МБ)…")
+        val files = filesDir
+        val cache = cacheDir
+        thread {
+            val result = runCatching {
+                WakeModel.download(files, cache) { percent -> runOnUiThread { showAiStatus("Скачиваю модель: $percent%") } }
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                wakeButton.isEnabled = true
+                result.onSuccess { showAiStatus("Модель скачана. Нажмите «Салам» ещё раз.") }
+                    .onFailure { showAiStatus("Не удалось скачать модель: ${it.message}") }
+            }
+        }
+    }
+
+    private fun startWake() {
+        updateWakeButton(true)
+        if (WakeService.running) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+        runCatching { ContextCompat.startForegroundService(this, Intent(this, WakeService::class.java)) }
+    }
+
+    private fun takeStartRequest(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_START_AI, false) == true) {
+            intent.removeExtra(EXTRA_START_AI)
+            startAiRequested = true
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        takeStartRequest(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Служба запускается только пока приложение на экране; после перезагрузки телефона — при первом открытии.
+        val wake = prefs().getBoolean(WakeService.PREFERENCE, false) && WakeModel.isReady(filesDir)
+        if (wake) startWake() else updateWakeButton(false)
+        if (startAiRequested) {
+            startAiRequested = false
+            // Запуск голосом не должен останавливаться на окнах с подсказками.
+            overlayAsked = true
+            screenAsked = true
+            startLive()
+        }
     }
 
     private fun showAiStatus(text: String) {
@@ -578,6 +672,7 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
     override fun onEnded(message: String) {
         remember()
         live = null
+        WakeService.aiActive = false
         LiveService.onStopRequested = null
         stopService(Intent(this, LiveService::class.java))
         lastSpeaker = ""

@@ -37,5 +37,6 @@
         </service>
         <activity android:name=".CallTestActivity" android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"/>
+        <service android:name=".WakeService" android:exported="false" android:foregroundServiceType="microphone"/>
     </application>
 </manifest>
