@@ -3,3 +3,4 @@ build/
 .gradle/
 local.properties
 .env
+android/app/src/main/assets/sface.onnx
