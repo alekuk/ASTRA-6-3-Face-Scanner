@@ -53,7 +53,6 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
         FaceDetection.getClient(
             FaceDetectorOptions.Builder()
                 .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
-                .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
                 .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
                 .build()
         )
@@ -63,6 +62,7 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
     private var screenAsked = false
     @Volatile private var live: LiveSession? = null
     private var lastFrameAt = 0L
+    private var lastAnalysisAt = 0L
     private var lastSpeaker = ""
     private val heard = StringBuilder()
     private val said = StringBuilder()
@@ -216,10 +216,14 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
         analysis.setAnalyzer(executor) { proxy ->
             val media = proxy.image
             if (media == null) { proxy.close(); return@setAnalyzer }
-            // Пока ИИ включён, раз в секунду отправляем ему кадр.
+            // Экономия батареи: около трёх кадров в секунду вместо всех тридцати.
+            val time = SystemClock.elapsedRealtime()
+            if (time - lastAnalysisAt < 330) { proxy.close(); return@setAnalyzer }
+            lastAnalysisAt = time
+            // Пока ИИ включён, раз в две секунды отправляем ему кадр.
             val now = SystemClock.elapsedRealtime()
             val session = live
-            if (session != null && now - lastFrameAt >= 1_000) {
+            if (session != null && now - lastFrameAt >= 2_000) {
                 lastFrameAt = now
                 runCatching { encodeFrame(proxy) }.onSuccess { frame -> runOnUiThread { session.sendFrame(frame) } }
             }

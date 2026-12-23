@@ -19,7 +19,7 @@ The button «Чат с ASTRA AI» opens a chat that calls the Gemini API directl
 Chat messages are sent to Google Gemini. Scan values (smile / eye-open percentages, no images) are sent only when the checkbox in the chat is turned on; it is off by default.
 
 ## Live AI on the camera screen
-The «ИИ: старт» button starts a real-time voice conversation (Gemini Live API) over the camera view. The assistant receives one camera frame per second, comments on what it sees when the room is quiet (can be turned off), answers spoken questions, and is instructed to speak Russian with a Caucasian accent. While it is on, camera frames and microphone audio are streamed to Google; it stops when you press «ИИ: стоп» or leave the screen.
+The «ИИ: старт» button starts a real-time voice conversation (Gemini Live API) over the camera view. The assistant receives one camera frame every two seconds, comments on what it sees after 15 quiet seconds, at most three times in a row (can be turned off), answers spoken questions, and is instructed to speak Russian with a Caucasian accent. While it is on, camera frames and microphone audio are streamed to Google; it stops when you press «ИИ: стоп» or leave the screen.
 
 ## Memory and opening apps
 Chat and voice share a memory of the last 60 messages, stored in the app's private storage and sent to Gemini as context. «Очистить память» in the chat deletes it; uninstalling the app does too.
@@ -32,6 +32,9 @@ Inside other apps the assistant can read the screen, tap, type, scroll and go ba
 
 ## Signing
 APKs in [`../apk`](../apk) are re-signed after the CI build with one permanent key, so new versions install over old ones. The key is kept in the untracked `signing/` folder of the workspace; never commit it. APKs downloaded from the Actions tab use a temporary debug key and cannot update them. CI can also use the key itself if a `SIGNING_KEY` repository secret (`password:base64-of-PKCS12`, alias `astra`) is ever added.
+
+## Battery
+Face detection runs about three times a second. The live AI switches itself off after 3 minutes without speech from the user.
 
 ## Important limitation
 This is a face-signal demo, **not a lie detector**. Facial movements and smile/eye probabilities cannot reliably establish whether a person is lying. No camera frames are saved; they are uploaded only while the live AI is on.

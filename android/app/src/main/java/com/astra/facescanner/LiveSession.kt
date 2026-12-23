@@ -45,7 +45,10 @@ class LiveSession(
     }
 
     companion object {
-        private const val QUIET_BEFORE_COMMENT_MS = 6_000L
+        private const val QUIET_BEFORE_COMMENT_MS = 15_000L
+        // Если пользователь молчит: перестаём комментировать, а потом выключаемся совсем.
+        private const val MAX_COMMENTS_IN_A_ROW = 3
+        private const val IDLE_STOP_MS = 3 * 60_000L
         private const val REPLY_TIMEOUT_MS = 20_000L
         // Сколько действий на экране можно сделать после одной фразы пользователя.
         private const val MAX_SCREEN_STEPS = 30
@@ -76,6 +79,8 @@ class LiveSession(
     private var lastReconnect = 0L
     private var everReady = false
     private var screenSteps = 0
+    private var comments = 0
+    private var lastUserSpeech = 0L
     private var recorder: AudioRecord? = null
     private var player: AudioTrack? = null
     private var echoCanceler: AcousticEchoCanceler? = null
@@ -110,12 +115,17 @@ class LiveSession(
             if (closed) return
             val now = SystemClock.elapsedRealtime()
             if (playing) lastActivity = now
+            if (everReady && now - lastUserSpeech >= IDLE_STOP_MS) {
+                end("ИИ выключен: 3 минуты без разговора. Это экономит батарею.")
+                return
+            }
             val waiting = promptSentAt != 0L && now - promptSentAt < REPLY_TIMEOUT_MS
-            if (commentary && ready && hasFrame && !playing && !waiting && now - lastActivity >= QUIET_BEFORE_COMMENT_MS) {
+            if (commentary && comments < MAX_COMMENTS_IN_A_ROW && ready && hasFrame && !playing && !waiting && now - lastActivity >= QUIET_BEFORE_COMMENT_MS) {
                 socket?.send(LiveProtocol.text(COMMENT_PROMPT))
                 promptSentAt = now
+                comments++
             }
-            handler.postDelayed(this, 500)
+            handler.postDelayed(this, 1_000)
         }
     }
 
@@ -209,6 +219,7 @@ class LiveSession(
                     listener.onStatus("ИИ видит и слушает")
                 } else {
                     everReady = true
+                    lastUserSpeech = SystemClock.elapsedRealtime()
                     runCatching { startAudio() }
                         .onSuccess {
                             listener.onStatus("ИИ видит и слушает")
@@ -228,7 +239,13 @@ class LiveSession(
             if (event.heard.isNotEmpty() || event.audio.isNotEmpty()) lastActivity = SystemClock.elapsedRealtime()
             listener.onTranscript("Вы", event.heard)
             listener.onTranscript("ASTRA AI", event.said)
-            if (event.heard.isNotEmpty()) screenSteps = 0
+            if (event.heard.isNotEmpty()) {
+                screenSteps = 0
+                comments = 0
+                lastUserSpeech = SystemClock.elapsedRealtime()
+            }
+            // Выполнение команды по экрану — тоже активность.
+            if (event.toolCalls.isNotEmpty()) lastUserSpeech = SystemClock.elapsedRealtime()
             if (event.toolCalls.isNotEmpty()) {
                 val screen = event.toolCalls.any { it.name == "screen_action" }
                 if (screen) screenSteps++
