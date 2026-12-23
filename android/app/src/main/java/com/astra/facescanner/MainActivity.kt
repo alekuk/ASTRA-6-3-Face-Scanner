@@ -193,6 +193,14 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
         hintView = TextView(this).apply {
             textSize = 18f; gravity = Gravity.CENTER; setTextColor(Color.YELLOW); visibility = View.GONE
         }
+        faceButtons.addView(Button(this).apply {
+            text = "Тест звонка"
+            setOnClickListener {
+                // Тесту нужен свободный микрофон.
+                if (live != null) stopLive("ИИ остановлен")
+                startActivity(Intent(this@MainActivity, CallTestActivity::class.java))
+            }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
         top.addView(title)
         top.addView(status)
         top.addView(hintView)

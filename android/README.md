@@ -39,5 +39,8 @@ Face detection runs on every frame. The live AI switches itself off after 1 minu
 ## Recognising people
 «Запомнить лицо» enrols a person (with their consent) from a few camera frames; «Мои лица» lists and deletes them. Matching runs on the phone with the OpenCV Zoo SFace model (Apache-2.0, downloaded and checksum-verified in CI; for a local build put it at `app/src/main/assets/sface.onnx`). Only numeric face templates are stored, no photos. People who were not enrolled are not identified. While the live AI is on, the recognised name is sent to Gemini. Recognition can be wrong, do not use it for anything security-related; a photo of a person can fool it.
 
+## Call test
+«Тест звонка» checks whether talking on a call through the speakerphone is possible on a particular phone: it speaks three test phrases with different audio attributes and measures whether the microphone returns sound during the call. Nothing is stored or sent. Android does not let ordinary apps read or write the call audio directly.
+
 ## Important limitation
 This is a face-signal demo, **not a lie detector**. Facial movements and smile/eye probabilities cannot reliably establish whether a person is lying. No camera frames are saved; they are uploaded only while the live AI is on.
