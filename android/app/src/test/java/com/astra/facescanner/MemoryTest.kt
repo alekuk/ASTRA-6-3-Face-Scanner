@@ -12,9 +12,13 @@ class MemoryTest {
         val file = File.createTempFile("memory", ".json")
         Memory(file).add("Меня зовут Али", "Приятно познакомиться")
         assertTrue(Memory(file).asPrompt().contains("Меня зовут Али"))
-        repeat(40) { Memory(file).add("вопрос $it", "ответ $it") }
-        assertEquals(60, Memory(file).messages().size)
+        assertTrue(Memory(file).remember("Брата зовут Руслан"))
+        repeat(210) { Memory(file).add("вопрос $it", "ответ $it") }
+        assertEquals(400, Memory(file).messages().size)
         assertEquals("user" to "вопрос 10", Memory(file).messages().first())
+        assertTrue(Memory(file).asPrompt().contains("Руслан"))
+        assertEquals(1, Memory(file).forget("руслан"))
+        assertTrue(Memory(file).facts().isEmpty())
         Memory(file).clear()
         assertEquals("", Memory(file).asPrompt())
     }

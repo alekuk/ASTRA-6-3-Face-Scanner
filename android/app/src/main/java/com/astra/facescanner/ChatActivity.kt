@@ -70,7 +70,8 @@ class ChatActivity : ComponentActivity() {
             text = "Очистить память"
             setOnClickListener {
                 AlertDialog.Builder(this@ChatActivity)
-                    .setMessage("Удалить все прошлые разговоры?")
+                    .setMessage("Удалить все разговоры и запомненные имена?\n\n" +
+                        dialogMemory.facts().joinToString("\n").ifEmpty { "Имён и фактов пока нет." })
                     .setPositiveButton("Удалить") { _, _ ->
                         dialogMemory.clear()
                         log.text = "ASTRA AI: Память очищена."
@@ -160,6 +161,7 @@ class ChatActivity : ComponentActivity() {
             val result = runCatching {
                 GeminiAgent(
                     { name, body -> post(name, apiKey, body) }, model,
+                    notes = dialogMemory.factsPrompt(),
                     device = { tool, args ->
                         DeviceCommands.run(applicationContext, tool, args, visible || Settings.canDrawOverlays(applicationContext))
                     }

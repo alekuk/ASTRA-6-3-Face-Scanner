@@ -22,7 +22,7 @@ Chat messages are sent to Google Gemini. Scan values (smile / eye-open percentag
 The «ИИ: старт» button starts a real-time voice conversation (Gemini Live API) over the camera view. The assistant receives one camera frame per second, comments on what it sees after 3 quiet seconds (can be turned off), answers spoken questions, and is instructed to speak Russian with a Caucasian accent. While it is on, camera frames and microphone audio are streamed to Google; it stops when you press «ИИ: стоп» or leave the screen.
 
 ## Memory and opening apps
-Chat and voice share a memory of the last 60 messages, stored in the app's private storage and sent to Gemini as context. «Очистить память» in the chat deletes it; uninstalling the app does too.
+Names and facts the user tells the assistant are kept permanently (up to 200). Chat and voice also share a history of the last 400 messages, stored in the app's private storage and sent to Gemini as context. «Очистить память» in the chat deletes it; uninstalling the app does too.
 
 Ask the assistant to open an installed app by name. If the name is not found, the list of installed app names is sent to Gemini so it can pick one. The live conversation keeps running in the background with a notification (and a «Остановить» button); the camera is only used while the app is on screen. Opening screens from the background needs the «display over other apps» permission.
 

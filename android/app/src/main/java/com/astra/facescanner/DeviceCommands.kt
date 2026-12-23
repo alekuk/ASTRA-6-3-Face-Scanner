@@ -7,6 +7,7 @@ import android.net.Uri
 import android.provider.AlarmClock
 import android.view.KeyEvent
 import org.json.JSONObject
+import java.io.File
 
 /** Команды телефона, доступные агенту. */
 object DeviceCommands {
@@ -17,6 +18,13 @@ object DeviceCommands {
 
     /** canStartScreens — можно ли сейчас открывать другие экраны (Android запрещает это из фона без разрешения). */
     fun run(context: Context, tool: String, args: JSONObject?, canStartScreens: Boolean): JSONObject {
+        if (tool == "remember" || tool == "forget") {
+            val memory = Memory(File(context.filesDir, "memory.json"))
+            return if (tool == "remember") {
+                if (memory.remember(args?.optString("fact").orEmpty())) done()
+                else failed("Не сохранено: пустой факт или постоянная память заполнена.")
+            } else done().put("removed", memory.forget(args?.optString("query").orEmpty()))
+        }
         if (tool == "screen_action") {
             return ScreenService.instance?.run(args)
                 ?: failed("Пользователь не включил «ASTRA: управление приложениями» в специальных возможностях телефона.")
