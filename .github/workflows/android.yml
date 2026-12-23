@@ -55,3 +55,15 @@ jobs:
         with:
           name: astra-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+  wake-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng sox >/dev/null
+          pip install -q vosk
+          curl -fsSL --retry 3 -o m.zip https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip
+          unzip -q m.zip
+          out=$(python3 tools/check_wake_word.py vosk-model-small-ru-0.22 2>&1 | tail -20 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          echo "::notice title=model::$(sha256sum m.zip | cut -d' ' -f1) $(stat -c%s m.zip)"
+          echo "::notice title=wake::$out"
