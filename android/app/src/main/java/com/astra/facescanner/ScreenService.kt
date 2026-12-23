@@ -32,7 +32,7 @@ class ScreenService : AccessibilityService() {
     private class Element(val node: AccessibilityNodeInfo, val label: String)
 
     /** Отправка, ждущая голосового «да». Запоминаем, что именно было набрано. */
-    private class Pending(val item: Element, val app: String, val typed: String, val created: Long = SystemClock.elapsedRealtime())
+    private class Pending(val item: Element, val app: String, val typed: String, val call: Boolean, val created: Long = SystemClock.elapsedRealtime())
 
     private var pending: Pending? = null
 
@@ -136,10 +136,10 @@ class ScreenService : AccessibilityService() {
         val app = root.packageName?.toString().orEmpty()
         val kind = ScreenRules.confirmation(label, viewId, app)
         if (kind == ScreenRules.Confirm.VOICE && VoiceConsent.voiceActive) {
-            pending = Pending(item, app, typedText(root))
+            pending = Pending(item, app, typedText(root), ScreenRules.isCall(label, viewId))
             VoiceConsent.reset()
             return JSONObject().put("done", false).put("needs_voice_confirmation", true).put(
-                "next", "Ещё не отправлено. Коротко назови, кому и что отправляешь, спроси «Отправить?» и молча жди ответа. " +
+                "next", "Ещё не выполнено. Коротко назови, кому звонишь или что и кому отправляешь, спроси «Позвонить?» или «Отправить?» и молча жди ответа. " +
                     "После согласия вызови screen_action confirm, после отказа — cancel."
             )
         }
@@ -168,10 +168,10 @@ class ScreenService : AccessibilityService() {
             return failed("Прошло слишком много времени. Прочитай экран и спроси заново.")
         }
         when (VoiceConsent.answer()) {
-            null -> return failed("Приложение не услышало «да». Переспроси «Отправить?» и дождись ответа.")
+            null -> return failed("Приложение не услышало «да». Переспроси и дождись ответа.")
             false -> {
                 pending = null
-                return failed("Пользователь отказался. Не отправляй.")
+                return failed("Пользователь отказался. Не выполняй.")
             }
             true -> pending = null
         }
@@ -181,7 +181,10 @@ class ScreenService : AccessibilityService() {
         if (!unchanged) return failed("Экран изменился после вопроса, не отправлено. Прочитай экран и спроси заново.")
         var target: AccessibilityNodeInfo? = item.node
         while (target != null && !target.isClickable) target = target.parent
-        return result(click(item.node, target))
+        val clicked = click(item.node, target)
+        // Во время звонка ИИ не должен говорить в разговор и занимать звук: выключаемся.
+        if (clicked && waiting.call) handler.postDelayed({ LiveService.onStopRequested?.invoke() }, 300)
+        return result(clicked)
     }
 
     private fun click(node: AccessibilityNodeInfo, target: AccessibilityNodeInfo?): Boolean {

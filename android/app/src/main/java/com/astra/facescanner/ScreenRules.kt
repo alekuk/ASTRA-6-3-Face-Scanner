@@ -14,16 +14,21 @@ object ScreenRules {
     private val sending = Regex("отправ|опублик|поделиться|send|publish|post|share|submit", RegexOption.IGNORE_CASE)
     // Деньги, удаление, установка, звонки и выход — только кнопкой на экране.
     private val serious = Regex(
-        "оплат|плати|купить|покуп|заказ|перев|деньг|удал|стереть|очистить|выйти|установить|подписаться|позвонить|вызов|" +
-            "pay|buy|purchase|order|checkout|transfer|money|delete|remove|erase|clear|log ?out|sign ?out|install|subscribe|call|\\$|€|₽",
+        "оплат|плати|купить|покуп|заказ|перев|деньг|удал|стереть|очистить|выйти|установить|подписаться|" +
+            "pay|buy|purchase|order|checkout|transfer|money|delete|remove|erase|clear|log ?out|sign ?out|install|subscribe|\\$|€|₽",
         RegexOption.IGNORE_CASE
     )
+    private val calling = Regex("позвонить|вызов|вызвать|call|dialpad floating action|dial button", RegexOption.IGNORE_CASE)
     private val moneyApps = Regex("bank|wallet|pay|money|finance", RegexOption.IGNORE_CASE)
 
+    fun isCall(label: String, viewId: String): Boolean =
+        calling.containsMatchIn(label + " " + viewId.substringAfter('/').replace('_', ' '))
+
     fun confirmation(label: String, viewId: String, packageName: String): Confirm {
-        if (!needsConfirmation(label, viewId)) return Confirm.NONE
         val text = label + " " + viewId.substringAfter('/').replace('_', ' ')
-        val simpleSend = sending.containsMatchIn(text) && !serious.containsMatchIn(text) && !moneyApps.containsMatchIn(packageName)
+        val call = isCall(label, viewId)
+        if (!call && !needsConfirmation(label, viewId)) return Confirm.NONE
+        val simpleSend = (call || sending.containsMatchIn(text)) && !serious.containsMatchIn(text) && !moneyApps.containsMatchIn(packageName)
         return if (simpleSend) Confirm.VOICE else Confirm.SCREEN
     }
 

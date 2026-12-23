@@ -15,6 +15,8 @@ class VoiceConsentTest {
     fun acceptsOnlyClearYes() {
         assertEquals(true, answer(" Да,", " отправляй"))
         assertEquals(true, answer("давай"))
+        assertEquals(true, answer("звони"))
+        assertNull(answer("Позвонить?"))
         assertEquals(false, answer("нет, не отправляй"))
         assertEquals(false, answer("да подожди"))
         assertNull(answer("Отправить?"))
@@ -23,9 +25,11 @@ class VoiceConsentTest {
     }
 
     @Test
-    fun voiceOnlyForSending() {
+    fun voiceOnlyForSendingAndCalls() {
         val kind = { label: String, app: String -> ScreenRules.confirmation(label, "", app) }
         assertEquals(ScreenRules.Confirm.VOICE, kind("Отправить", "org.telegram.messenger"))
+        assertEquals(ScreenRules.Confirm.VOICE, kind("Позвонить", "com.android.contacts"))
+        assertEquals(ScreenRules.Confirm.VOICE, ScreenRules.confirmation("", "com.android.dialer:id/dialpad_floating_action_button", "com.android.dialer"))
         assertEquals(ScreenRules.Confirm.SCREEN, kind("Send money", "org.telegram.messenger"))
         assertEquals(ScreenRules.Confirm.SCREEN, kind("Отправить", "com.example.bank"))
         assertEquals(ScreenRules.Confirm.SCREEN, kind("Удалить", "org.telegram.messenger"))
