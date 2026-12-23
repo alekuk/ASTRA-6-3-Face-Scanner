@@ -2,6 +2,9 @@ package com.astra.facescanner
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Matrix
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -42,8 +45,10 @@ class FaceRecognizerTest {
     fun recognisesSamePersonOnly() {
         FaceRecognizer(instrumentation.targetContext).use { recognizer ->
             val original = photo("face.jpg")
-            val matrix = Matrix().apply { postRotate(8f); postScale(0.7f, 0.7f) }
-            val changed = Bitmap.createBitmap(original, 0, 0, original.width, original.height, matrix, true)
+            // Тот же снимок, повёрнутый и уменьшенный, на непрозрачном фоне с чётными сторонами, как кадр камеры.
+            val changed = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888)
+            val matrix = Matrix().apply { postRotate(8f); postScale(0.7f, 0.7f); postTranslate(160f, 40f) }
+            Canvas(changed).apply { drawColor(Color.GRAY); drawBitmap(original, matrix, Paint(Paint.FILTER_BITMAP_FLAG)) }
             val first = embed(recognizer, original, "original")
             val same = FaceMath.cosine(first, embed(recognizer, changed, "changed"))
             val other = photo("other.jpg")
