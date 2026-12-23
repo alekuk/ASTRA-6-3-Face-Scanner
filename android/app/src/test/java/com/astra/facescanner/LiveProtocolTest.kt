@@ -39,4 +39,12 @@ class LiveProtocolTest {
         assertEquals("image/jpeg", video.getString("mimeType"))
         assertEquals("x", JSONObject(LiveProtocol.text("x")).getJSONObject("realtimeInput").getString("text"))
     }
+
+    @Test
+    fun setupAsksForFixedMaleVoice() {
+        val setup = JSONObject(LiveProtocol.setup("models/x", "p", org.json.JSONArray())).getJSONObject("setup")
+        val voice = setup.getJSONObject("generationConfig").getJSONObject("speechConfig")
+            .getJSONObject("voiceConfig").getJSONObject("prebuiltVoiceConfig")
+        assertEquals("Charon", voice.getString("voiceName"))
+    }
 }

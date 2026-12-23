@@ -7,6 +7,8 @@ import org.json.JSONObject
 object LiveProtocol {
     const val INPUT_RATE = 16_000
     const val OUTPUT_RATE = 24_000
+    /** Мужской голос из готовых голосов Gemini; задан явно, чтобы не менялся вместе с моделью. */
+    const val VOICE = "Charon"
 
     class ToolCall(val id: String?, val name: String, val args: JSONObject?)
 
@@ -43,7 +45,10 @@ object LiveProtocol {
     fun setup(model: String, systemPrompt: String, tools: JSONArray): String = JSONObject().put(
         "setup", JSONObject()
             .put("model", model)
-            .put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("AUDIO")))
+            .put("generationConfig", JSONObject()
+                .put("responseModalities", JSONArray().put("AUDIO"))
+                .put("speechConfig", JSONObject().put("voiceConfig",
+                    JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", VOICE)))))
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
             .put("tools", tools)
             .put("inputAudioTranscription", JSONObject())
