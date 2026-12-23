@@ -15,6 +15,9 @@ import android.view.View
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.Toast
+import android.util.Size
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import android.text.InputFilter
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.face.Face
@@ -48,6 +51,10 @@ import com.google.mlkit.vision.face.FaceDetectorOptions
 import java.util.concurrent.Executors
 
 class MainActivity : ComponentActivity(), LiveSession.Listener {
+    private companion object {
+        const val SAMPLES = 5
+    }
+
     private lateinit var preview: PreviewView
     private lateinit var status: TextView
     private lateinit var details: TextView
@@ -78,11 +85,15 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
     private val greeted = HashMap<String, Long>()
     private class Enrollment(val name: String, val samples: MutableList<FloatArray> = mutableListOf(), val started: Long = SystemClock.elapsedRealtime())
     @Volatile private var enrollment: Enrollment? = null
+    // Подсказка на экране: что происходит с запоминанием или почему не работает распознавание.
+    @Volatile private var faceHint = ""
+    @Volatile private var faceHintUntil = 0L
     private var lastSpeaker = ""
     private val heard = StringBuilder()
     private val said = StringBuilder()
     private val dialogMemory by lazy { Memory(File(filesDir, "memory.json")) }
     private lateinit var aiStatus: TextView
+    private lateinit var hintView: TextView
     private lateinit var caption: TextView
     private lateinit var aiButton: Button
     private lateinit var commentBox: CheckBox
@@ -179,8 +190,12 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
                 setOnClickListener { showPeople() }
             }, LinearLayout.LayoutParams(0, -2, 1f))
         }
+        hintView = TextView(this).apply {
+            textSize = 18f; gravity = Gravity.CENTER; setTextColor(Color.YELLOW); visibility = View.GONE
+        }
         top.addView(title)
         top.addView(status)
+        top.addView(hintView)
         bottom.addView(aiStatus)
         bottom.addView(caption, LinearLayout.LayoutParams(-1, -2))
         bottom.addView(details)
@@ -237,6 +252,12 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
         val previewUseCase = Preview.Builder().build().also { it.setSurfaceProvider(preview.surfaceProvider) }
 
         val analysis = ImageAnalysis.Builder()
+            // Крупнее стандартных 640×480: лицо дальше от камеры остаётся различимым.
+            .setResolutionSelector(
+                ResolutionSelector.Builder()
+                    .setResolutionStrategy(ResolutionStrategy(Size(960, 720), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER))
+                    .build()
+            )
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .build()
         analysis.setAnalyzer(executor) { proxy ->
@@ -253,9 +274,14 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
             runCatching { Tasks.await(detector.process(input)) }
                 .onSuccess { faces ->
                     // Ошибка распознавания имён не должна останавливать сканер.
-                    runCatching { recognize(proxy, faces) }.onFailure { names = emptyList() }
+                    runCatching { recognize(proxy, faces) }.onFailure { error ->
+                        names = emptyList()
+                        enrollment = null
+                        hint("Распознавание не работает: ${error.javaClass.simpleName} ${error.message.orEmpty().take(150)}", 30_000)
+                    }
                     val known = names
                     runOnUiThread {
+                        showFaceHint()
                         if (faces.isEmpty()) {
                             faceSignals = null
                             status.text = "ЛИЦО НЕ ОБНАРУЖЕНО"
@@ -298,12 +324,18 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
         val adding = enrollment
         if (faces.isEmpty()) names = emptyList()
         val now = SystemClock.elapsedRealtime()
-        if (adding != null && now - adding.started > 20_000) {
-            enrollment = null
-            toast("Не получилось: держите в кадре одно лицо, прямо и при хорошем свете.")
+        if (adding != null) {
+            val progress = "Запоминаю «${adding.name}»: ${adding.samples.size} из $SAMPLES."
+            val problem = enrollmentProblem(faces)
+            if (now - adding.started > 45_000) {
+                enrollment = null
+                hint("Не получилось запомнить «${adding.name}». ${problem ?: "Попробуйте при хорошем свете."}", 10_000)
+                return
+            }
+            hint("$progress ${problem ?: "Не двигайтесь…"}", 2_000)
         }
         val people = faceStore.people
-        if (faces.isEmpty() || (people.isEmpty() && adding == null) || now - lastRecognitionAt < 500) return
+        if (faces.isEmpty() || (people.isEmpty() && adding == null) || now - lastRecognitionAt < 400) return
         lastRecognitionAt = now
         val model = recognizer ?: FaceRecognizer(applicationContext).also { recognizer = it }
         val source = proxy.toBitmap()
@@ -312,14 +344,45 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
         val largest = faces.sortedByDescending { it.boundingBox.width() }.take(3)
         names = largest.mapNotNull { face -> model.embed(upright, face)?.let { FaceMath.match(it, people) } }.distinct()
 
-        // Образцы берём, только когда лицо одно, крупное и смотрит почти прямо.
-        val face = faces.singleOrNull() ?: return
-        if (adding == null || abs(face.headEulerAngleY) > 20 || face.boundingBox.width() < 100) return
-        adding.samples.add(model.embed(upright, face) ?: return)
-        if (adding.samples.size >= 6) {
+        if (adding == null || enrollmentProblem(faces) != null) return
+        val sample = model.embed(upright, largest.first())
+        if (sample == null) {
+            hint("Запоминаю «${adding.name}»: не видно глаз, носа или рта.", 2_000)
+            return
+        }
+        adding.samples.add(sample)
+        if (adding.samples.size >= SAMPLES) {
             enrollment = null
             faceStore.put(adding.name, adding.samples)
+            hint("Запомнил: ${adding.name}", 5_000)
             toast("Запомнил: ${adding.name}")
+        }
+    }
+
+    /** Почему из этого кадра нельзя взять образец; null — можно. */
+    private fun enrollmentProblem(faces: List<Face>): String? {
+        val widths = faces.map { it.boundingBox.width() }.sortedDescending()
+        val face = faces.maxByOrNull { it.boundingBox.width() } ?: return "Лицо не видно."
+        return when {
+            widths.size > 1 && widths[1] > widths[0] * 0.6 -> "В кадре несколько лиц — оставьте одно."
+            widths[0] < 80 -> "Подойдите ближе."
+            abs(face.headEulerAngleY) > 30 -> "Смотрите прямо в камеру."
+            else -> null
+        }
+    }
+
+    private fun hint(text: String, milliseconds: Long) {
+        faceHint = text
+        faceHintUntil = SystemClock.elapsedRealtime() + milliseconds
+        runOnUiThread { showFaceHint() }
+    }
+
+    private fun showFaceHint() {
+        if (SystemClock.elapsedRealtime() < faceHintUntil) {
+            hintView.text = faceHint
+            hintView.visibility = View.VISIBLE
+        } else {
+            hintView.visibility = View.GONE
         }
     }
 
@@ -351,17 +414,24 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
         AlertDialog.Builder(this)
             .setTitle("Запомнить лицо")
             .setView(form)
-            .setPositiveButton("Начать") { _, _ ->
-                // Убираем символы, которыми имя могло бы притвориться инструкцией для ИИ.
-                val clean = name.text.toString().filter { it.isLetterOrDigit() || it == ' ' || it == '-' }.trim()
-                if (clean.isEmpty() || !consent.isChecked) toast("Нужны имя и согласие человека.")
-                else {
-                    enrollment = Enrollment(clean)
-                    toast("Смотрите прямо в камеру несколько секунд…")
-                }
-            }
+            .setPositiveButton("Начать", null)
             .setNegativeButton("Отмена", null)
             .show()
+            .apply {
+                getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                    // Убираем символы, которыми имя могло бы притвориться инструкцией для ИИ.
+                    val clean = name.text.toString().filter { it.isLetterOrDigit() || it == ' ' || it == '-' }.trim()
+                    when {
+                        clean.isEmpty() -> name.error = "Введите имя"
+                        !consent.isChecked -> toast("Отметьте галочку согласия.")
+                        else -> {
+                            enrollment = Enrollment(clean)
+                            hint("Запоминаю «$clean»: смотрите прямо в камеру.", 3_000)
+                            dismiss()
+                        }
+                    }
+                }
+            }
     }
 
     private fun showPeople() {
