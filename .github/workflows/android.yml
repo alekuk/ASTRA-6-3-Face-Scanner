@@ -55,22 +55,3 @@ jobs:
         with:
           name: astra-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
-  export-apk:
-    needs: android
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with: { name: astra-debug-apk }
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          echo "::notice title=apk-info::$(sha256sum app-debug.apk | cut -d' ' -f1)"
-          split -b 8M -d app-debug.apk part-
-          shas=""
-          for p in part-*; do
-            base64 -w0 "$p" | jq -Rs '{content: ., encoding: "base64"}' > blob.json
-            shas="$shas $(gh api "repos/$GITHUB_REPOSITORY/git/blobs" --input blob.json --jq .sha)"
-          done
-          echo "::notice title=apk-blobs::$shas"
