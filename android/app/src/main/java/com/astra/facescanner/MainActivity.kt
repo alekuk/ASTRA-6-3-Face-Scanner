@@ -11,6 +11,7 @@ import android.app.AlertDialog
 import android.net.Uri
 import android.provider.Settings
 import android.util.Base64
+import android.media.MediaPlayer
 import android.view.View
 import android.widget.CheckBox
 import android.widget.EditText
@@ -532,7 +533,8 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
             this, apiKey, this,
             prefs().getString("voice", null) ?: LiveProtocol.VOICE,
             prefs().getBoolean("voiceLibrary", false),
-            prefs().getInt("accent", 0)
+            prefs().getInt("accent", 0),
+            prefs().getString("designedVoice", null)?.takeIf { prefs().getBoolean("designedOn", false) }
         ).also {
             it.commentary = commentBox.isChecked
             it.connect()
@@ -541,17 +543,26 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
 
     private fun chooseVoice() {
         val accent = Voices.ACCENTS.getOrElse(prefs().getInt("accent", 0)) { Voices.ACCENTS[0] }.first
-        val voice = prefs().getString("voiceLabel", null) ?: Voices.PRESETS[0].second
+        val designed = prefs().getString("designedVoice", null)
+        val own = designed != null && prefs().getBoolean("designedOn", false)
+        val voice = if (own) "мой созданный" else prefs().getString("voiceLabel", null) ?: Voices.PRESETS[0].second
+        val items = mutableListOf("Создать свой кавказский голос", "Акцент: $accent", "Голос: $voice", "Найти голоса в библиотеке Google")
+        if (designed != null && !own) items.add("Вернуть мой созданный голос")
         AlertDialog.Builder(this)
             .setTitle("Голос и акцент")
-            .setItems(arrayOf("Акцент: $accent", "Голос: $voice", "Найти голоса в библиотеке Google")) { _, item ->
+            .setItems(items.toTypedArray()) { _, item ->
                 when (item) {
-                    0 -> AlertDialog.Builder(this).setTitle("Акцент")
+                    0 -> askVoiceWishes()
+                    4 -> {
+                        prefs().edit().putBoolean("designedOn", true).apply()
+                        applyVoice()
+                    }
+                    1 -> AlertDialog.Builder(this).setTitle("Акцент")
                         .setItems(Voices.ACCENTS.map { it.first }.toTypedArray()) { _, i ->
                             prefs().edit().putInt("accent", i).apply()
                             applyVoice()
                         }.show()
-                    1 -> AlertDialog.Builder(this).setTitle("Мужской голос")
+                    2 -> AlertDialog.Builder(this).setTitle("Мужской голос")
                         .setItems(Voices.PRESETS.map { it.second }.toTypedArray()) { _, i ->
                             saveVoice(Voices.PRESETS[i].first, Voices.PRESETS[i].second, false)
                         }.show()
@@ -563,7 +574,8 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
     }
 
     private fun saveVoice(id: String, label: String, library: Boolean) {
-        prefs().edit().putString("voice", id).putString("voiceLabel", label).putBoolean("voiceLibrary", library).apply()
+        prefs().edit().putString("voice", id).putString("voiceLabel", label).putBoolean("voiceLibrary", library)
+            .putBoolean("designedOn", false).apply()
         applyVoice()
     }
 
@@ -571,6 +583,76 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
     private fun applyVoice() {
         if (live != null) stopLive("Меняю голос…")
         startLive()
+    }
+
+    private fun askVoiceWishes() {
+        if (prefs().getString("apiKey", "").isNullOrEmpty()) {
+            showAiStatus("Введите ключ Gemini в настройках чата.")
+            return
+        }
+        val wishes = EditText(this).apply {
+            hint = "Пожелания, например: старше, ниже, с хрипотцой"
+            filters = arrayOf(InputFilter.LengthFilter(200))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Свой голос")
+            .setMessage("Google создаст новый мужской голос с выбранным акцентом. Это платные запросы по вашему ключу.")
+            .setView(wishes)
+            .setPositiveButton("Создать") { _, _ -> designVoice(wishes.text.toString()) }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    private fun designVoice(wishes: String) {
+        val apiKey = prefs().getString("apiKey", "").orEmpty()
+        val description = CustomVoice.description(prefs().getInt("accent", 0), wishes)
+        // Пока голос проверяется, микрофон и динамик не должны быть заняты разговором.
+        if (live != null) stopLive("ИИ остановлен")
+        showAiStatus("Создаю голос… это может занять минуту")
+        thread {
+            val result = runCatching {
+                val id = CustomVoice.design(apiKey, description)
+                val wav = File(cacheDir, "voice.wav")
+                wav.writeBytes(Base64.decode(CustomVoice.sample(apiKey, id,
+                    "Салам алейкум, дорогой! Я твой помощник. Садись, рассказывай, как прошёл день? Для хорошего человека мне времени не жалко."
+                ), Base64.DEFAULT))
+                id to wav
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                result.onSuccess { (id, wav) -> offerVoice(id, wav, wishes) }
+                    .onFailure { showAiStatus("Не удалось создать голос: ${it.message}") }
+            }
+        }
+    }
+
+    private fun offerVoice(id: String, wav: File, wishes: String) {
+        showAiStatus("Голос готов, послушайте")
+        val player = MediaPlayer()
+        runCatching {
+            player.setDataSource(wav.path)
+            player.prepare()
+            player.start()
+        }
+        val apiKey = prefs().getString("apiKey", "").orEmpty()
+        // Ненужный голос удаляем, чтобы не занимал место в аккаунте.
+        fun discard() {
+            thread { runCatching { CustomVoice.delete(apiKey, id) } }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Нравится голос?")
+            .setCancelable(false)
+            .setPositiveButton("Использовать") { _, _ ->
+                prefs().edit().putString("designedVoice", id).putBoolean("designedOn", true).apply()
+                applyVoice()
+            }
+            .setNeutralButton("Создать другой") { _, _ ->
+                discard()
+                designVoice(wishes)
+            }
+            .setNegativeButton("Отмена") { _, _ -> discard() }
+            .show()
+            .setOnDismissListener { player.release() }
     }
 
     private fun loadLibraryVoices() {

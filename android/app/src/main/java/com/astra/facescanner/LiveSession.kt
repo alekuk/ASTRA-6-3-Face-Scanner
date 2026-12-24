@@ -19,7 +19,9 @@ import androidx.activity.ComponentActivity
 import java.io.IOException
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -35,7 +37,8 @@ class LiveSession(
     private val listener: Listener,
     private val voice: String,
     private val libraryVoice: Boolean,
-    accent: Int
+    accent: Int,
+    designedVoice: String?
 ) {
     interface Listener {
         fun onStatus(text: String)
@@ -67,6 +70,13 @@ class LiveSession(
 
     var commentary = true
     private val accentRule = Voices.accentPrompt(accent)
+    // Свой голос: звук самой модели не играем, а озвучиваем её слова. null — обычный режим.
+    private var customVoice = designedVoice
+    private val sentences = Sentences()
+    private val toSpeak = LinkedBlockingQueue<Pair<Int, String>>()
+    private val speaking = AtomicInteger()
+    @Volatile private var speakCall: Call? = null
+    private val busy get() = playing || speaking.get() > 0
     private val client = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build()
     private val handler = Handler(Looper.getMainLooper())
     private var lastActivity = 0L
@@ -128,14 +138,14 @@ class LiveSession(
         override fun run() {
             if (closed) return
             val now = SystemClock.elapsedRealtime()
-            if (playing) lastActivity = now
+            if (busy) lastActivity = now
             // Не обрываем песню или рассказ на середине.
-            if (everReady && !playing && now - lastUserSpeech >= IDLE_STOP_MS) {
+            if (everReady && !busy && now - lastUserSpeech >= IDLE_STOP_MS) {
                 end("ИИ выключен: 1 минута без разговора. Это экономит батарею.")
                 return
             }
             val waiting = promptSentAt != 0L && now - promptSentAt < REPLY_TIMEOUT_MS
-            if (commentary && ready && hasFrame && !playing && !waiting && now - lastActivity >= Chatter.quietMs(unanswered)) {
+            if (commentary && ready && hasFrame && !busy && !waiting && now - lastActivity >= Chatter.quietMs(unanswered)) {
                 socket?.send(LiveProtocol.text(Chatter.prompt(comments++, recent)))
                 unanswered++
                 promptSentAt = now
@@ -251,9 +261,14 @@ class LiveSession(
                 if (closed) return@ui
             }
             if (event.interrupted) interrupt()
-            event.audio.forEach {
+            if (customVoice == null) event.audio.forEach {
                 playing = true
                 speech.put(generation to Base64.decode(it, Base64.DEFAULT))
+            } else {
+                // Сервер считает, что уже всё сказал, а озвучка ещё идёт: перебиваем сами.
+                if (event.heard.count { it.isLetter() } >= 3 && busy) interrupt()
+                sentences.add(event.said).forEach { say(it) }
+                if (event.turnComplete) sentences.flush()?.let { say(it) }
             }
             if (event.heard.isNotEmpty() || event.audio.isNotEmpty()) lastActivity = SystemClock.elapsedRealtime()
             listener.onTranscript("Вы", event.heard)
@@ -345,6 +360,7 @@ class LiveSession(
             }
             runCatching { mic.release() }
         }
+        if (customVoice != null) thread { speakLoop() }
         thread {
             while (!closed) {
                 val item = speech.poll(200, TimeUnit.MILLISECONDS)
@@ -362,8 +378,39 @@ class LiveSession(
         }
     }
 
+    private fun say(text: String) {
+        speaking.incrementAndGet()
+        toSpeak.put(generation to text)
+    }
+
+    /** Поток озвучки своим голосом: по предложению за раз, чтобы порядок не путался. */
+    private fun speakLoop() {
+        while (!closed) {
+            val (turn, text) = toSpeak.poll(200, TimeUnit.MILLISECONDS) ?: continue
+            val voice = customVoice
+            if (voice != null && turn == generation) {
+                runCatching {
+                    val call = CustomVoice.speakCall(apiKey, voice, text)
+                    speakCall = call
+                    CustomVoice.speak(call, { !closed && turn == generation }) {
+                        playing = true
+                        speech.put(turn to Base64.decode(it, Base64.DEFAULT))
+                    }
+                }.onFailure {
+                    if (!closed && turn == generation) ui {
+                        customVoice = null
+                        listener.onStatus("Свой голос не сработал (${it.message}). Говорю обычным.")
+                    }
+                }
+            }
+            speaking.decrementAndGet()
+        }
+    }
+
     private fun interrupt() {
         generation++
+        sentences.clear()
+        speakCall?.cancel()
         speech.clear()
         player?.run { pause(); flush(); play() }
         playing = false
@@ -390,6 +437,7 @@ class LiveSession(
     fun close() {
         if (closed) return
         closed = true
+        speakCall?.cancel()
         VoiceConsent.voiceActive = false
         VoiceConsent.reset()
         handler.removeCallbacksAndMessages(null)
