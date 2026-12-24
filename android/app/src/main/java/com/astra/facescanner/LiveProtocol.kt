@@ -10,6 +10,10 @@ object LiveProtocol {
     /** Мужской голос из готовых голосов Gemini; задан явно, чтобы не менялся вместе с моделью. */
     const val VOICE = "Charon"
 
+    private const val PREFERRED = "models/gemini-3.8-live"
+    // У этих моделей инструменты по умолчанию асинхронные, а приложению нужен порядок «действие — ответ».
+    private val ASYNC_BY_DEFAULT = Regex("""gemini-(3\.8-live|4-live|live-1)""")
+
     class ToolCall(val id: String?, val name: String, val args: JSONObject?)
 
     class Event(
@@ -32,14 +36,26 @@ object LiveProtocol {
                 (0 until methods.length()).any { methods.getString(it) == "bidiGenerateContent" }
             }
             .map { it.getString("name") }
-            .filterNot { name -> listOf("translate", "transcribe", "tts").any { it in name } }
+            .filterNot { name -> listOf("translate", "transcribe", "tts", "duplex", "extended-thinking").any { it in name } }
         val version = Regex("""gemini-(?:live-)?(\d+(?:\.\d+)?)""")
         return names.sortedWith(
-            compareByDescending<String> { "flash" in it }
+            // Рекомендованная Google модель живого разговора: чувствует интонацию.
+            compareByDescending<String> { it == PREFERRED }
+                .thenByDescending { "flash" in it }
                 .thenByDescending { "live" in it || "native-audio" in it }
                 .thenByDescending { version.find(it)?.groupValues?.get(1)?.toDouble() ?: 0.0 }
                 .thenByDescending { it }
         )
+    }
+
+    private fun blocking(model: String, tools: JSONArray): JSONArray {
+        if (!ASYNC_BY_DEFAULT.containsMatchIn(model)) return tools
+        val copy = JSONArray(tools.toString())
+        for (i in 0 until copy.length()) {
+            val functions = copy.getJSONObject(i).optJSONArray("functionDeclarations") ?: continue
+            for (j in 0 until functions.length()) functions.getJSONObject(j).put("behavior", "BLOCKING")
+        }
+        return copy
     }
 
     fun setup(model: String, systemPrompt: String, tools: JSONArray): String = JSONObject().put(
@@ -50,7 +66,7 @@ object LiveProtocol {
                 .put("speechConfig", JSONObject().put("voiceConfig",
                     JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", VOICE)))))
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
-            .put("tools", tools)
+            .put("tools", blocking(model, tools))
             .put("inputAudioTranscription", JSONObject())
             .put("outputAudioTranscription", JSONObject())
     ).toString()

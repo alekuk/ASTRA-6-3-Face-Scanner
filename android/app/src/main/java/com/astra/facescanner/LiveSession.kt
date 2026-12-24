@@ -45,18 +45,19 @@ class LiveSession(
     }
 
     companion object {
-        private const val QUIET_BEFORE_COMMENT_MS = 3_000L
         // Если пользователь молчит, выключаемся совсем.
         private const val IDLE_STOP_MS = 60_000L
         private const val REPLY_TIMEOUT_MS = 20_000L
         // Сколько действий на экране можно сделать после одной фразы пользователя.
         private const val MAX_SCREEN_STEPS = 30
-        private const val COMMENT_PROMPT =
-            "(Автоматический сигнал, не слова пользователя.) Коротко, одной-двумя фразами, скажи, что сейчас видишь в камеру. Не повторяй уже сказанное: отмечай новое или изменения."
         private val LIVE_PROMPT = GeminiAgent.SYSTEM_PROMPT + " " + listOf(
             "Сейчас это живой голосовой разговор, и ты получаешь кадры с камеры телефона.",
             "Ты мужчина и говоришь о себе в мужском роде.",
             "Всегда, в каждой реплике, говори по-русски с отчётливым кавказским акцентом: с характерным произношением и напевной интонацией, тепло и по-дружески, как гостеприимный кавказец; без грубых стереотипов и насмешки. Не переходи на обычное произношение.",
+            "Разговаривай как живой человек: отвечай на сказанное, а не зачитывай справку, переспрашивай, имей своё мнение, меняй длину и начало фраз. Не повторяй одни и те же приветствия, присказки, обращения и шутки — ни в этом разговоре, ни из прошлых.",
+            "Смейся по-настоящему, звуком, а не читая «ха-ха», когда действительно смешно или пользователь просит.",
+            "Когда просят спеть — именно пой, с мелодией и ритмом, красивым низким мужским голосом с кавказским мотивом, не пересказывай стихи прозой и не отнекивайся. Пой свои песни, сочинённые на ходу, или старинные народные; чужие современные тексты целиком не воспроизводи. Песню или историю по просьбе исполняй целиком, не обрывая ради краткости.",
+            "Учись у собеседника: когда узнаёшь, что ему нравится или не нравится, чем он увлекается, как к нему обращаться, какие шутки и песни пришлись по душе или как тебе лучше себя вести, — молча вызови remember с коротким фактом и потом это учитывай. Пароли, здоровье и деньги без прямой просьбы не запоминай.",
             "Описывай то, что реально видно: предметы, обстановку, действия, одежду, текст. Если видно плохо, так и скажи.",
             "Сам не определяй, кто это, по лицу: имя называй, только если приложение сообщило, что узнало человека (сообщением или в recognizedByApp из get_face_signals). Не суди о национальности, здоровье, возрасте или характере по внешности."
         ).joinToString(" ")
@@ -66,6 +67,10 @@ class LiveSession(
     private val client = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build()
     private val handler = Handler(Looper.getMainLooper())
     private var lastActivity = 0L
+    private var unanswered = 0
+    private var comments = 0
+    private val recent = ArrayDeque<String>()
+    private val phrase = StringBuilder()
     private var promptSentAt = 0L
     @Volatile private var hasFrame = false
     @Volatile private var closed = false
@@ -121,13 +126,15 @@ class LiveSession(
             if (closed) return
             val now = SystemClock.elapsedRealtime()
             if (playing) lastActivity = now
-            if (everReady && now - lastUserSpeech >= IDLE_STOP_MS) {
+            // Не обрываем песню или рассказ на середине.
+            if (everReady && !playing && now - lastUserSpeech >= IDLE_STOP_MS) {
                 end("ИИ выключен: 1 минута без разговора. Это экономит батарею.")
                 return
             }
             val waiting = promptSentAt != 0L && now - promptSentAt < REPLY_TIMEOUT_MS
-            if (commentary && ready && hasFrame && !playing && !waiting && now - lastActivity >= QUIET_BEFORE_COMMENT_MS) {
-                socket?.send(LiveProtocol.text(COMMENT_PROMPT))
+            if (commentary && ready && hasFrame && !playing && !waiting && now - lastActivity >= Chatter.quietMs(unanswered)) {
+                socket?.send(LiveProtocol.text(Chatter.prompt(comments++, recent)))
+                unanswered++
                 promptSentAt = now
             }
             handler.postDelayed(this, 500)
@@ -230,7 +237,7 @@ class LiveSession(
                         .onSuccess {
                             listener.onStatus("ИИ видит и слушает")
                             // Первый комментарий — через пару секунд после подключения.
-                            lastActivity = SystemClock.elapsedRealtime() - QUIET_BEFORE_COMMENT_MS + 2_000
+                            lastActivity = SystemClock.elapsedRealtime() - Chatter.quietMs(0) + 2_000
                             handler.post(commentTick)
                         }
                         .onFailure { end("Не удалось включить звук: ${it.message}") }
@@ -245,9 +252,11 @@ class LiveSession(
             if (event.heard.isNotEmpty() || event.audio.isNotEmpty()) lastActivity = SystemClock.elapsedRealtime()
             listener.onTranscript("Вы", event.heard)
             listener.onTranscript("ASTRA AI", event.said)
+            phrase.append(event.said)
             if (event.heard.isNotEmpty() && !playing) VoiceConsent.hear(event.heard)
             if (event.heard.isNotEmpty()) {
                 screenSteps = 0
+                unanswered = 0
                 lastUserSpeech = SystemClock.elapsedRealtime()
             }
             // Выполнение команды по экрану — тоже активность.
@@ -274,6 +283,9 @@ class LiveSession(
             if (event.turnComplete) {
                 promptSentAt = 0L
                 lastActivity = SystemClock.elapsedRealtime()
+                if (phrase.isNotBlank()) recent.addLast(phrase.toString().trim())
+                while (recent.size > 6) recent.removeFirst()
+                phrase.clear()
                 listener.onTurnComplete()
             }
             if (event.goAway) listener.onStatus("Сессия скоро завершится")

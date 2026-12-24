@@ -41,6 +41,28 @@ class LiveProtocolTest {
     }
 
     @Test
+    fun prefersRecommendedLiveModelWithBlockingTools() {
+        val list = listOf("gemini-3.1-flash-live-preview", "gemini-3.8-live", "gemini-3.8-live-extended-thinking")
+            .joinToString(",") { """{"name":"models/$it","supportedGenerationMethods":["bidiGenerateContent"]}""" }
+        assertEquals(
+            listOf("models/gemini-3.8-live", "models/gemini-3.1-flash-live-preview"),
+            LiveProtocol.pickLiveModels(JSONObject("""{"models":[$list]}"""))
+        )
+        val tools = org.json.JSONArray("""[{"functionDeclarations":[{"name":"a"}]}]""")
+        assertTrue(LiveProtocol.setup("models/gemini-3.8-live", "p", tools).contains("BLOCKING"))
+        assertTrue(!LiveProtocol.setup("models/gemini-3.1-flash-live-preview", "p", tools).contains("BLOCKING"))
+        assertTrue(!tools.toString().contains("BLOCKING"))
+    }
+
+    @Test
+    fun chatterVariesAndSlowsDown() {
+        assertEquals(3_000L, Chatter.quietMs(0))
+        assertTrue(Chatter.quietMs(2) > Chatter.quietMs(1))
+        assertTrue(Chatter.prompt(0, emptyList()) != Chatter.prompt(1, emptyList()))
+        assertTrue(Chatter.prompt(0, listOf("Вах, какой стол")).contains("Вах, какой стол"))
+    }
+
+    @Test
     fun setupAsksForFixedMaleVoice() {
         val setup = JSONObject(LiveProtocol.setup("models/x", "p", org.json.JSONArray())).getJSONObject("setup")
         val voice = setup.getJSONObject("generationConfig").getJSONObject("speechConfig")
