@@ -10,7 +10,7 @@ class ArenaAgentTest {
     fun runsToolThenAnswers() {
         val sent = mutableListOf<JSONObject>()
         val replies = ArrayDeque(listOf(
-            """{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"open_app","arguments":"{\\"name\\":\\"YouTube\\"}"}}]}}]}""",
+            """{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"open_app","arguments":"{\"name\":\"YouTube\"}"}}]}}]}""",
             """{"choices":[{"message":{"role":"assistant","content":"Открыл"}}]}"""
         ))
         val opened = mutableListOf<String>()
