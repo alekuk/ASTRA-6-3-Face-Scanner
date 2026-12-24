@@ -55,3 +55,65 @@ jobs:
         with:
           name: astra-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+  homescreen:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.9" }
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          mkdir -p android/app/src/main/assets
+          curl -fsSL -o android/app/src/main/assets/sface.onnx https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_recognition_sface/face_recognition_sface_2021dec_int8.onnx
+          curl -fsSL -o /tmp/model.zip https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip
+          # Test build only: a file replaces the spoken phrase.
+          sed -i 's/detector.hear(buffer, read) \&\&/(detector.hear(buffer, read) || java.io.File(filesDir, "fire").delete()) \&\&/' android/app/src/main/java/com/astra/facescanner/WakeService.kt
+          grep -q '"fire"' android/app/src/main/java/com/astra/facescanner/WakeService.kt
+          cat > /tmp/t.sh <<'S'
+          P=com.astra.facescanner
+          R=""
+          note() { R="$R$1%0A"; }
+          top() { adb shell dumpsys activity activities | grep -m1 -E 'ResumedActivity' | sed 's/.*u0 //;s/ .*//'; }
+          run() { adb shell run-as $P "$@"; }
+          adb install -g app/build/outputs/apk/debug/app-debug.apk
+          adb shell appops set $P SYSTEM_ALERT_WINDOW allow
+          (cd /tmp && unzip -q -o model.zip)
+          run mkdir -p files shared_prefs
+          adb push /tmp/vosk-model-small-ru-0.22 /data/local/tmp/ >/dev/null
+          run cp -r /data/local/tmp/vosk-model-small-ru-0.22 files/
+          run touch files/vosk-model-small-ru-0.22/ready
+          echo "<map><boolean name=\"wakeWord\" value=\"true\" /></map>" > /tmp/p.xml
+          adb push /tmp/p.xml /data/local/tmp/p.xml
+          run cp /data/local/tmp/p.xml shared_prefs/astra_ai.xml
+          adb shell am start -W -n $P/.MainActivity
+          note "model-dir: $(run ls files)"
+          sleep 2
+          run ls files | grep -q . || note "no model"
+          check() {
+            adb shell input keyevent HOME; sleep 12
+            note "$1 before: $(top)"
+            note "$1 service: $(adb shell dumpsys activity services $P | grep -c 'WakeService')"
+            run touch files/fire; sleep 10
+            note "$1 after: $(top) fire-consumed=$(run ls files | grep -qx fire && echo no || echo yes)"
+            note "$1 blocked-notification: $(adb shell dumpsys notification --noredact | grep -c 'astra_wake_heard')"
+          }
+          check allowed
+          sleep 45
+          check again
+          adb shell appops set $P SYSTEM_ALERT_WINDOW deny
+          sleep 30
+          check denied
+          echo "::notice title=home::$R"
+          S
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          working-directory: android
+          script: |
+            gradle :app:assembleDebug -Pemulator > b.log 2>&1 || (tail -30 b.log; exit 1)
+            bash /tmp/t.sh

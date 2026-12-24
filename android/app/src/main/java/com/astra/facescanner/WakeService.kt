@@ -7,6 +7,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.AudioFormat
@@ -25,6 +26,8 @@ class WakeService : Service() {
         private const val CHANNEL = "astra_wake"
         private const val ACTION_STOP = "com.astra.facescanner.STOP_WAKE"
         const val PREFERENCE = "wakeWord"
+        private const val BLOCKED_CHANNEL = "astra_wake_heard"
+        private const val BLOCKED_ID = 3
 
         @Volatile var running = false
             private set
@@ -88,11 +91,7 @@ class WakeService : Service() {
                     mic.release()
                     recorder = null
                     quietUntil = System.currentTimeMillis() + 10_000
-                    startActivity(
-                        Intent(this, MainActivity::class.java)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                            .putExtra(MainActivity.EXTRA_START_AI, true)
-                    )
+                    openApp()
                     // Даём приложению занять микрофон.
                     Thread.sleep(4_000)
                 }
@@ -103,6 +102,39 @@ class WakeService : Service() {
             recorder?.release()
             detector?.close()
         }
+    }
+
+    private fun openIntent() = Intent(this, MainActivity::class.java)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        .putExtra(MainActivity.EXTRA_START_AI, true)
+
+    private fun openApp() {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.cancel(BLOCKED_ID)
+        // Службе специальных возможностей Android разрешает открывать экраны из фона.
+        val context: Context = ScreenService.instance ?: this
+        runCatching { context.startActivity(openIntent()) }
+        // Некоторые прошивки молча запрещают открытие: тогда зовём пользователя уведомлением.
+        Thread.sleep(2_500)
+        if (stopped || MainActivity.onScreen) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(
+                NotificationChannel(BLOCKED_CHANNEL, "Фраза услышана", NotificationManager.IMPORTANCE_HIGH)
+            )
+        }
+        val open = PendingIntent.getActivity(
+            this, 4, openIntent(), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        manager.notify(
+            BLOCKED_ID, NotificationCompat.Builder(this, BLOCKED_CHANNEL)
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setContentTitle("Ва алейкум ассалам! Нажмите, чтобы открыть")
+                .setContentText("Телефон не разрешил открыть приложение самому")
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .build()
+        )
     }
 
     private fun notification(): Notification {

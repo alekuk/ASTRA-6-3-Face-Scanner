@@ -55,6 +55,8 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
     companion object {
         private const val SAMPLES = 5
         const val EXTRA_START_AI = "startAi"
+        /** true, пока экран приложения виден: служба проверяет, открылось ли оно по фразе. */
+        @Volatile var onScreen = false
     }
 
     private lateinit var preview: PreviewView
@@ -584,6 +586,10 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
             prefs().edit().putBoolean(WakeService.PREFERENCE, true).apply()
             startWake()
             showAiStatus("Скажите «Салам алейкум»")
+            if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
+            askBackgroundWindows()
             return
         }
         wakeButton.isEnabled = false
@@ -601,6 +607,21 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
                     .onFailure { showAiStatus("Не удалось скачать модель: ${it.message}") }
             }
         }
+    }
+
+    // У этих производителей есть отдельный запрет на открытие из фона, проверить его из кода нельзя.
+    private fun askBackgroundWindows() {
+        val maker = Build.MANUFACTURER.lowercase()
+        if (listOf("xiaomi", "redmi", "poco", "vivo", "oppo", "realme", "huawei", "honor").none { it in maker }) return
+        AlertDialog.Builder(this)
+            .setTitle("Открытие с главного экрана")
+            .setMessage("На этом телефоне откройте настройки ASTRA и разрешите «Всплывающие окна в фоновом режиме» " +
+                "(обычно в разделе «Другие разрешения») и «Автозапуск», если они есть.")
+            .setPositiveButton("Открыть настройки") { _, _ ->
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            }
+            .setNegativeButton("Позже", null)
+            .show()
     }
 
     private fun startWake() {
@@ -689,12 +710,14 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
     override fun onStart() {
         super.onStart()
         visible = true
+        onScreen = true
     }
 
     // Разговор продолжается в фоне (LiveService), а камера отключается вместе с экраном.
     override fun onStop() {
         super.onStop()
         visible = false
+        onScreen = false
         live?.cameraPaused()
     }
 
