@@ -55,8 +55,8 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
     companion object {
         private const val SAMPLES = 5
         const val EXTRA_START_AI = "startAi"
-        /** true, пока экран приложения виден: служба проверяет, открылось ли оно по фразе. */
-        @Volatile var onScreen = false
+        /** Когда экран в последний раз открылся по фразе: служба проверяет, сработал ли запуск. */
+        @Volatile var openedByVoiceAt = 0L
     }
 
     private lateinit var preview: PreviewView
@@ -650,6 +650,7 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
         if (wake) startWake() else updateWakeButton(false)
         if (startAiRequested) {
             startAiRequested = false
+            openedByVoiceAt = SystemClock.elapsedRealtime()
             // Запуск голосом не должен останавливаться на окнах с подсказками.
             overlayAsked = true
             screenAsked = true
@@ -710,14 +711,12 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
     override fun onStart() {
         super.onStart()
         visible = true
-        onScreen = true
     }
 
     // Разговор продолжается в фоне (LiveService), а камера отключается вместе с экраном.
     override fun onStop() {
         super.onStop()
         visible = false
-        onScreen = false
         live?.cameraPaused()
     }
 

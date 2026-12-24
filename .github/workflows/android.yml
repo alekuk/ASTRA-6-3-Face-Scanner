@@ -98,7 +98,7 @@ jobs:
             note "$1 service: $(adb shell dumpsys activity services $P | grep -c 'WakeService')"
             run touch files/fire; sleep 10
             note "$1 after: $(top) fire-consumed=$(run ls files | grep -qx fire && echo no || echo yes)"
-            note "$1 blocked-notification: $(adb shell dumpsys notification --noredact | grep -c 'astra_wake_heard')"
+            note "$1 blocked-notification: $(adb shell dumpsys notification --noredact | grep -c 'android.title=.*алейкум ассалам')"
           }
           check allowed
           sleep 45
@@ -106,6 +106,10 @@ jobs:
           adb shell appops set $P SYSTEM_ALERT_WINDOW deny
           sleep 30
           check denied
+          adb shell settings put secure enabled_accessibility_services $P/$P.ScreenService
+          adb shell settings put secure accessibility_enabled 1
+          sleep 30
+          check denied-with-accessibility
           echo "::notice title=home::$R"
           S
       - uses: reactivecircus/android-emulator-runner@v2

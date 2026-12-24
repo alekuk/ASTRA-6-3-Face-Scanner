@@ -16,6 +16,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import kotlin.concurrent.thread
@@ -113,10 +114,11 @@ class WakeService : Service() {
         manager.cancel(BLOCKED_ID)
         // Службе специальных возможностей Android разрешает открывать экраны из фона.
         val context: Context = ScreenService.instance ?: this
+        val asked = SystemClock.elapsedRealtime()
         runCatching { context.startActivity(openIntent()) }
         // Некоторые прошивки молча запрещают открытие: тогда зовём пользователя уведомлением.
         Thread.sleep(2_500)
-        if (stopped || MainActivity.onScreen) return
+        if (stopped || MainActivity.openedByVoiceAt >= asked) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(
                 NotificationChannel(BLOCKED_CHANNEL, "Фраза услышана", NotificationManager.IMPORTANCE_HIGH)
