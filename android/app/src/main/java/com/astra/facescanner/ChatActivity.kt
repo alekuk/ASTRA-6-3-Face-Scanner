@@ -18,11 +18,12 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
 
-/** Чат с агентом Gemini. Ключ пользователь вводит сам; он не входит в APK. */
+/** Чат с агентом: Gemini или Arena API. Ключи пользователь вводит сам; они не входят в APK. */
 class ChatActivity : ComponentActivity() {
     companion object {
         const val EXTRA_FACE_SIGNALS = "faceSignals"
@@ -103,7 +104,7 @@ class ChatActivity : ComponentActivity() {
             view.setPadding(24 + bars.left, 24 + bars.top, 24 + bars.right, 24 + bars.bottom)
             insets
         }
-        if (prefs.getString("apiKey", "").isNullOrEmpty()) showSettings()
+        if (prefs.getString("apiKey", "").isNullOrEmpty() && prefs.getString("arenaKey", "").isNullOrEmpty()) showSettings()
     }
 
     private fun showSettings() {
@@ -117,6 +118,26 @@ class ChatActivity : ComponentActivity() {
             inputType = InputType.TYPE_CLASS_TEXT
             setText(prefs.getString("model", ""))
         }
+        val arenaKey = EditText(this).apply {
+            hint = "Ключ Arena API (необязательно)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setText(prefs.getString("arenaKey", ""))
+        }
+        val arenaModel = EditText(this).apply {
+            hint = "Модель Arena"
+            inputType = InputType.TYPE_CLASS_TEXT
+            setText(prefs.getString("arenaModel", ""))
+        }
+        val pick = Button(this).apply {
+            text = "Выбрать модель Arena"
+            setOnClickListener { pickArenaModel(arenaKey.text.toString().filterNot { it.isWhitespace() }, arenaModel) }
+        }
+        val arenaHelp = TextView(this).apply {
+            text = "\nArena (только этот текстовый чат): platform.arena.ai → Keys. Запросы платные, с баланса Arena. " +
+                "Если ключ Arena заполнен, чат отвечает через Arena; в неё уходят переписка и запомненные факты. " +
+                "Голосовой ИИ всегда работает через Gemini."
+            setTextIsSelectable(true)
+        }
         val help = TextView(this).apply {
             text = "Ключ: aistudio.google.com/apikey\nХранится только на этом телефоне."
             setTextIsSelectable(true)
@@ -127,25 +148,61 @@ class ChatActivity : ComponentActivity() {
             addView(help)
             addView(key)
             addView(model)
+            addView(arenaHelp)
+            addView(arenaKey)
+            addView(arenaModel)
+            addView(pick)
         }
         AlertDialog.Builder(this)
-            .setTitle("Настройки Gemini")
-            .setView(form)
+            .setTitle("Настройки ИИ")
+            .setView(ScrollView(this).apply { addView(form) })
             .setPositiveButton("Сохранить") { _, _ ->
                 prefs.edit()
                     .putString("apiKey", key.text.toString().filterNot { it.isWhitespace() })
                     .putString("model", model.text.toString().trim().removePrefix("models/"))
+                    .putString("arenaKey", arenaKey.text.toString().filterNot { it.isWhitespace() })
+                    .putString("arenaModel", arenaModel.text.toString().trim())
                     .apply()
             }
             .setNegativeButton("Отмена", null)
             .show()
     }
 
+    private fun pickArenaModel(key: String, field: EditText) {
+        if (key.isEmpty()) {
+            field.error = "Сначала введите ключ Arena"
+            return
+        }
+        executor.execute {
+            val result = runCatching {
+                val reply = arena("/models", key, null)
+                if (reply.code != 200) throw IOException(ArenaAgent.describeError(reply.code, reply.body))
+                ArenaAgent.models(reply.body)
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                val names = result.getOrNull()
+                val dialog = AlertDialog.Builder(this).setTitle("Модель Arena")
+                if (names.isNullOrEmpty()) {
+                    dialog.setMessage(result.exceptionOrNull()?.message ?: "Список моделей пуст.")
+                } else {
+                    dialog.setItems(names.toTypedArray()) { _, i -> field.setText(names[i]) }
+                }
+                dialog.setNegativeButton("Закрыть", null).show()
+            }
+        }
+    }
+
+    private fun arena(path: String, key: String, body: String?): HttpReply =
+        http(ArenaAgent.BASE_URL + path, "Authorization", "Bearer $key", body)
+
     private fun sendMessage(signals: String?) {
         val message = input.text.toString().trim()
         if (message.isEmpty()) return
         val apiKey = prefs.getString("apiKey", "").orEmpty()
-        if (apiKey.isEmpty()) {
+        val arenaKey = prefs.getString("arenaKey", "").orEmpty()
+        val arenaModel = prefs.getString("arenaModel", "").orEmpty()
+        if (arenaKey.isEmpty() && apiKey.isEmpty() || arenaKey.isNotEmpty() && arenaModel.isEmpty()) {
             showSettings()
             return
         }
@@ -159,13 +216,18 @@ class ChatActivity : ComponentActivity() {
 
         executor.execute {
             val result = runCatching {
-                GeminiAgent(
-                    { name, body -> post(name, apiKey, body) }, model,
-                    notes = dialogMemory.factsPrompt(),
-                    device = { tool, args ->
-                        DeviceCommands.run(applicationContext, tool, args, visible || Settings.canDrawOverlays(applicationContext))
-                    }
-                ).reply(previous, message, faceSignals)
+                val device = { tool: String, args: JSONObject? ->
+                    DeviceCommands.run(applicationContext, tool, args, visible || Settings.canDrawOverlays(applicationContext))
+                }
+                if (arenaKey.isNotEmpty()) {
+                    ArenaAgent({ arena("/chat/completions", arenaKey, it) }, arenaModel, device, dialogMemory.factsPrompt())
+                        .reply(previous, message, faceSignals)
+                } else {
+                    GeminiAgent(
+                        { name, body -> post(name, apiKey, body) }, model,
+                        notes = dialogMemory.factsPrompt(), device = device
+                    ).reply(previous, message, faceSignals)
+                }
             }
             result.onSuccess { dialogMemory.add(message, it) }
             runOnUiThread {
@@ -175,25 +237,32 @@ class ChatActivity : ComponentActivity() {
                     append("ASTRA AI: $answer")
                 }.onFailure {
                     input.setText(message)
-                    append("Ошибка: ${it.message ?: "нет связи с Gemini"}")
+                    append("Ошибка: ${it.message ?: "нет связи с ИИ"}")
                 }
             }
         }
     }
 
-    private fun post(model: String, apiKey: String, body: String): HttpReply {
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/${Uri.encode(model)}:generateContent"
+    private fun post(model: String, apiKey: String, body: String): HttpReply = http(
+        "https://generativelanguage.googleapis.com/v1beta/models/${Uri.encode(model)}:generateContent",
+        "x-goog-api-key", apiKey, body
+    )
+
+    /** GET, если body == null, иначе POST с JSON. */
+    private fun http(url: String, header: String, value: String, body: String?): HttpReply {
         val connection = URL(url).openConnection() as HttpURLConnection
         try {
-            connection.requestMethod = "POST"
             connection.connectTimeout = 15_000
             connection.readTimeout = 70_000
-            connection.doOutput = true
+            // Ключ не должен уйти на другой адрес.
             connection.instanceFollowRedirects = false
-            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            connection.setRequestProperty("x-goog-api-key", apiKey)
-            connection.outputStream.use { it.write(body.toByteArray()) }
-
+            connection.setRequestProperty(header, value)
+            if (body != null) {
+                connection.requestMethod = "POST"
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                connection.outputStream.use { it.write(body.toByteArray()) }
+            }
             val code = connection.responseCode
             val stream = if (code == 200) connection.inputStream else connection.errorStream
             return HttpReply(code, stream?.bufferedReader()?.use { it.readText() }.orEmpty())
