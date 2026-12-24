@@ -32,7 +32,10 @@ import org.json.JSONObject
 class LiveSession(
     private val activity: ComponentActivity,
     private val apiKey: String,
-    private val listener: Listener
+    private val listener: Listener,
+    private val voice: String,
+    private val libraryVoice: Boolean,
+    accent: Int
 ) {
     interface Listener {
         fun onStatus(text: String)
@@ -53,7 +56,6 @@ class LiveSession(
         private val LIVE_PROMPT = GeminiAgent.SYSTEM_PROMPT + " " + listOf(
             "Сейчас это живой голосовой разговор, и ты получаешь кадры с камеры телефона.",
             "Ты мужчина и говоришь о себе в мужском роде.",
-            "Всегда, в каждой реплике, говори по-русски с отчётливым кавказским акцентом: с характерным произношением и напевной интонацией, тепло и по-дружески, как гостеприимный кавказец; без грубых стереотипов и насмешки. Не переходи на обычное произношение.",
             "Разговаривай как живой человек: отвечай на сказанное, а не зачитывай справку, переспрашивай, имей своё мнение, меняй длину и начало фраз. Не повторяй одни и те же приветствия, присказки, обращения и шутки — ни в этом разговоре, ни из прошлых.",
             "Смейся по-настоящему, звуком, а не читая «ха-ха», когда действительно смешно или пользователь просит.",
             "Когда просят спеть — именно пой, с мелодией и ритмом, красивым низким мужским голосом с кавказским мотивом, не пересказывай стихи прозой и не отнекивайся. Пой свои песни, сочинённые на ходу, или старинные народные; чужие современные тексты целиком не воспроизводи. Песню или историю по просьбе исполняй целиком, не обрывая ради краткости.",
@@ -64,6 +66,7 @@ class LiveSession(
     }
 
     var commentary = true
+    private val accentRule = Voices.accentPrompt(accent)
     private val client = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build()
     private val handler = Handler(Looper.getMainLooper())
     private var lastActivity = 0L
@@ -146,7 +149,8 @@ class LiveSession(
             runCatching { listLiveModels() }
                 .onSuccess { found ->
                     ui {
-                        models = found.take(4)
+                        val ordered = if (libraryVoice) found.sortedByDescending { Voices.supportsLibrary(it) } else found
+                        models = ordered.take(4)
                         if (models.isEmpty()) end("Для этого ключа нет моделей с голосовым режимом.")
                         else open()
                     }
@@ -177,7 +181,9 @@ class LiveSession(
             android.net.Uri.encode(apiKey)
         val opened = client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                webSocket.send(LiveProtocol.setup(model, LIVE_PROMPT + "\n\n" + listener.memory(), GeminiAgent.tools()))
+                // Правило об акценте стоит и в начале, и после длинной памяти, чтобы не терялось.
+                val prompt = accentRule + "\n\n" + LIVE_PROMPT + "\n\n" + listener.memory() + "\n\n" + accentRule
+                webSocket.send(LiveProtocol.setup(model, prompt, GeminiAgent.tools(), voice, libraryVoice))
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) = receive(webSocket, text)

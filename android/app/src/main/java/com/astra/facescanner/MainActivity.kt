@@ -46,6 +46,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import org.json.JSONObject
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
@@ -221,6 +223,10 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
         bottom.addView(caption, LinearLayout.LayoutParams(-1, -2))
         bottom.addView(details)
         bottom.addView(commentBox)
+        bottom.addView(Button(this).apply {
+            text = "Голос и акцент"
+            setOnClickListener { chooseVoice() }
+        }, LinearLayout.LayoutParams(-1, -2))
         bottom.addView(faceButtons, LinearLayout.LayoutParams(-1, -2))
         bottom.addView(buttons, LinearLayout.LayoutParams(-1, -2))
         root.addView(preview, FrameLayout.LayoutParams(-1, -1))
@@ -522,9 +528,92 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
         caption.text = ""
         caption.visibility = View.VISIBLE
         WakeService.aiActive = true
-        live = LiveSession(this, apiKey, this).also {
+        live = LiveSession(
+            this, apiKey, this,
+            prefs().getString("voice", null) ?: LiveProtocol.VOICE,
+            prefs().getBoolean("voiceLibrary", false),
+            prefs().getInt("accent", 0)
+        ).also {
             it.commentary = commentBox.isChecked
             it.connect()
+        }
+    }
+
+    private fun chooseVoice() {
+        val accent = Voices.ACCENTS.getOrElse(prefs().getInt("accent", 0)) { Voices.ACCENTS[0] }.first
+        val voice = prefs().getString("voiceLabel", null) ?: Voices.PRESETS[0].second
+        AlertDialog.Builder(this)
+            .setTitle("Голос и акцент")
+            .setItems(arrayOf("Акцент: $accent", "Голос: $voice", "Найти голоса в библиотеке Google")) { _, item ->
+                when (item) {
+                    0 -> AlertDialog.Builder(this).setTitle("Акцент")
+                        .setItems(Voices.ACCENTS.map { it.first }.toTypedArray()) { _, i ->
+                            prefs().edit().putInt("accent", i).apply()
+                            applyVoice()
+                        }.show()
+                    1 -> AlertDialog.Builder(this).setTitle("Мужской голос")
+                        .setItems(Voices.PRESETS.map { it.second }.toTypedArray()) { _, i ->
+                            saveVoice(Voices.PRESETS[i].first, Voices.PRESETS[i].second, false)
+                        }.show()
+                    else -> loadLibraryVoices()
+                }
+            }
+            .setNegativeButton("Закрыть", null)
+            .show()
+    }
+
+    private fun saveVoice(id: String, label: String, library: Boolean) {
+        prefs().edit().putString("voice", id).putString("voiceLabel", label).putBoolean("voiceLibrary", library).apply()
+        applyVoice()
+    }
+
+    /** Перезапускаем разговор, чтобы сразу услышать выбранный голос. */
+    private fun applyVoice() {
+        if (live != null) stopLive("Меняю голос…")
+        startLive()
+    }
+
+    private fun loadLibraryVoices() {
+        val apiKey = prefs().getString("apiKey", "").orEmpty()
+        if (apiKey.isEmpty()) {
+            showAiStatus("Введите ключ Gemini в настройках чата.")
+            return
+        }
+        showAiStatus("Ищу голоса…")
+        thread {
+            val result = runCatching {
+                val client = OkHttpClient()
+                val all = mutableListOf<Voices.LibraryVoice>()
+                var page = ""
+                for (i in 0 until 10) {
+                    val url = "https://generativelanguage.googleapis.com/v1beta/voices?type=prebuilt&page_size=1000" +
+                        if (page.isEmpty()) "" else "&page_token=" + Uri.encode(page)
+                    client.newCall(Request.Builder().url(url).header("x-goog-api-key", apiKey).build()).execute().use {
+                        check(it.isSuccessful) { "ошибка ${it.code}" }
+                        val (found, next) = Voices.parseLibrary(it.body?.string().orEmpty())
+                        all += found
+                        page = next
+                    }
+                    if (page.isEmpty()) break
+                }
+                all.sortedBy { it.rank }
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                val voices = result.getOrNull()
+                if (voices.isNullOrEmpty()) {
+                    showAiStatus(result.exceptionOrNull()?.let { "Не удалось получить голоса: ${it.message}" }
+                        ?: "Подходящих мужских голосов не найдено.")
+                } else {
+                    showAiStatus("Найдено голосов: ${voices.size}")
+                    AlertDialog.Builder(this).setTitle("Голоса Google (нужна модель gemini-4-live)")
+                        .setItems(voices.map { it.label }.toTypedArray()) { _, i ->
+                            saveVoice(voices[i].id, voices[i].label, true)
+                        }
+                        .setNegativeButton("Закрыть", null)
+                        .show()
+                }
+            }
         }
     }
 

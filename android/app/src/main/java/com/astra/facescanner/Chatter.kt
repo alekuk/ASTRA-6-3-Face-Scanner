@@ -19,7 +19,7 @@ object Chatter {
 
     fun prompt(number: Int, recent: Collection<String>): String {
         var text = "(Автоматический сигнал, не слова пользователя.) Скажи одну-две коротких фразы, как в живой беседе: " +
-            IDEAS[number.mod(IDEAS.size)] + ". Не описывай заново то, что не изменилось."
+            IDEAS[number.mod(IDEAS.size)] + ". Не описывай заново то, что не изменилось. Акцент тот же кавказский."
         if (recent.isNotEmpty()) {
             text += " Ты уже говорил это, не повторяй ни слова, ни начала фраз, ни шутки: " +
                 recent.joinToString(" | ") { it.take(120) }

@@ -58,13 +58,22 @@ object LiveProtocol {
         return copy
     }
 
-    fun setup(model: String, systemPrompt: String, tools: JSONArray): String = JSONObject().put(
+    private fun speech(model: String, voice: String, library: Boolean): JSONObject {
+        // Голоса из библиотеки есть не у всех моделей: остальным даём обычный.
+        val config = if (library && Voices.supportsLibrary(model)) JSONObject().put("voice", voice)
+        else JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", if (library) VOICE else voice))
+        val speech = JSONObject().put("voiceConfig", config)
+        // Без языка новые модели настроены на американское произношение, и акцент пропадает.
+        if (Voices.supportsLanguageCode(model)) speech.put("languageCode", "ru-RU")
+        return speech
+    }
+
+    fun setup(model: String, systemPrompt: String, tools: JSONArray, voice: String = VOICE, library: Boolean = false): String = JSONObject().put(
         "setup", JSONObject()
             .put("model", model)
             .put("generationConfig", JSONObject()
                 .put("responseModalities", JSONArray().put("AUDIO"))
-                .put("speechConfig", JSONObject().put("voiceConfig",
-                    JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", VOICE)))))
+                .put("speechConfig", speech(model, voice, library)))
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
             .put("tools", blocking(model, tools))
             .put("inputAudioTranscription", JSONObject())
