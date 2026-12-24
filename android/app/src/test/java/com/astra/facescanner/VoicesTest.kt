@@ -29,5 +29,8 @@ class VoicesTest {
         assertTrue(!old.has("languageCode"))
         assertEquals("Charon", old.getJSONObject("voiceConfig").getJSONObject("prebuiltVoiceConfig").getString("voiceName"))
         assertTrue(Voices.accentPrompt(1).contains("грузинским"))
+        assertEquals(8, Voices.ACCENTS.size)
+        assertTrue(Voices.accentPrompt(6).contains("лётчик") && CustomVoice.description(6, "").contains("Georgian"))
+        assertTrue(Voices.accentPrompt(7).contains("шофёр") && CustomVoice.description(7, "").contains("Armenian"))
     }
 }

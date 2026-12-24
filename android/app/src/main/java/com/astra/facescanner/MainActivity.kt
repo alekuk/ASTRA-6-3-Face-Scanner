@@ -605,7 +605,8 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
 
     private fun designVoice(wishes: String) {
         val apiKey = prefs().getString("apiKey", "").orEmpty()
-        val description = CustomVoice.description(prefs().getInt("accent", 0), wishes)
+        val accent = prefs().getInt("accent", 0)
+        val description = CustomVoice.description(accent, wishes)
         // Пока голос проверяется, микрофон и динамик не должны быть заняты разговором.
         if (live != null) stopLive("ИИ остановлен")
         showAiStatus("Создаю голос… это может занять минуту")
@@ -613,9 +614,12 @@ class MainActivity : ComponentActivity(), LiveSession.Listener {
             val result = runCatching {
                 val id = CustomVoice.design(apiKey, description)
                 val wav = File(cacheDir, "voice.wav")
-                wav.writeBytes(Base64.decode(CustomVoice.sample(apiKey, id,
-                    "Салам алейкум, дорогой! Я твой помощник. Садись, рассказывай, как прошёл день? Для хорошего человека мне времени не жалко."
-                ), Base64.DEFAULT))
+                val phrase = when (accent) {
+                    6 -> "Здравствуй, дорогой! Садись, да? Я тебе так скажу: небо — оно большое, а дом — один. Расскажи, как день прошёл, а я послушаю."
+                    7 -> "Слушай, вот ты спросил — я отвечу, да? У нас в городе один человек тоже всё спешил. И что? Пришёл раньше всех, а чай ещё не готов!"
+                    else -> "Салам алейкум, дорогой! Я твой помощник. Садись, рассказывай, как прошёл день? Для хорошего человека мне времени не жалко."
+                }
+                wav.writeBytes(Base64.decode(CustomVoice.sample(apiKey, id, phrase), Base64.DEFAULT))
                 id to wav
             }
             runOnUiThread {

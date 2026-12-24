@@ -16,15 +16,22 @@ object CustomVoice {
     private const val DESIGN_MODEL = "gemini-3.8-flash-tts"
     // Быстрая модель: в разговоре важна задержка.
     private const val SPEAK_MODEL = "gemini-3.8-flash-lite-tts"
-    private val ACCENTS = listOf("Caucasian", "Georgian", "Armenian", "Azerbaijani", "Dagestani", "Chechen")
+    private val ACCENTS = listOf("Caucasian", "Georgian", "Armenian", "Azerbaijani", "Dagestani", "Chechen", "soft Georgian", "Armenian")
     val client = OkHttpClient.Builder().readTimeout(90, TimeUnit.SECONDS).build()
 
+    private val PILOT = "A man about forty from a Georgian mountain village, speaking Russian with a noticeable soft Georgian accent. " +
+        "Warm velvety baritone with a slight rasp, guttural consonants, melodic unhurried intonation, dignified, sincere, smiling."
+    private val DRIVER = "A man about forty-five from a small Armenian town, speaking Russian with a strong Armenian accent. " +
+        "Thick low slightly nasal voice, guttural kh, rolled r, sing-song questioning intonation, deliberate with pauses, good-natured and dryly funny."
+
     fun description(accent: Int, wishes: String): String {
+        val extra = if (wishes.isBlank()) "" else " Additional wishes: ${wishes.trim()}"
+        if (accent == 6) return PILOT + extra
+        if (accent == 7) return DRIVER + extra
         val kind = ACCENTS.getOrElse(accent) { ACCENTS[0] }
         return "A man in his forties born and raised in the Caucasus, speaking Russian with a strong, unmistakable $kind accent. " +
             "Deep, warm, chesty baritone with a slight rasp. Guttural consonants, hardened soft consonants, clearly pronounced " +
-            "unstressed vowels, melodic intonation that rises before the end of a phrase, unhurried and hospitable delivery." +
-            if (wishes.isBlank()) "" else " Additional wishes: ${wishes.trim()}"
+            "unstressed vowels, melodic intonation that rises before the end of a phrase, unhurried and hospitable delivery." + extra
     }
 
     fun designRequest(description: String): String = JSONObject().put("store", true).put(
